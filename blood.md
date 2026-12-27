@@ -1,6 +1,6 @@
 # Blood Cheatsheet
 
-Compact reference for the Blood language (pre-alpha — no backward compatibility before 1.0).
+Compact reference for the Blood language (pre-alpha — no backward compatibility before 1.0; verified against 0.0.25).
 Sources: https://blood-lang.org/ · https://github.com/anomalyco/blood · offline: `blood guide <topic>`
 
 ## Tooling
@@ -8,21 +8,29 @@ Sources: https://blood-lang.org/ · https://github.com/anomalyco/blood · offlin
 ```sh
 blood new app && cd app        # scaffold (--lib, --workspace); needs Clang 16+
 blood check                    # typecheck whole checkout (also: blood check FILE)
-blood test [TARGET...] [-k TEXT] [--dev|--release] [--seed N | --seeds N | --fuzz Ns] \
-           [--replay TOKEN] [--engine vm|native] [--trace] [--list] [--show-output] [--update]
-blood lint [--fix [--dry-run]] # lexicon/naming/dead-code lints
-blood build [ENTRY] [-o OUT] [--emit exe|dylib|cdylib|staticlib|ir] [--target TRIPLE]
+blood test [TARGET...] [-k TEXT] [--tag A | --skip-tag B] [--all-reaching] [--exact] \
+           [--dev|--release] [--guard|--asan|--tsan|--ubsan] \
+           [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] \
+           [--engine vm|native] [--trace] [--list] [--failed|--last] \
+           [--show-output] [--update] [--slowest N] [--timeout SEC]
+blood lint [--fix [--dry-run]] [--dead] # lexicon/naming/dead-code lints
+blood build [ENTRY] [-o OUT] [--dev|--release] [--opt 0..3|s|z] [--lto off|thin|full] \
+            [--pgo off|generate[=DIR]|use=PATH] [--emit exe|dylib|cdylib|staticlib|ir] \
+            [--emit-header H] [--target TRIPLE] [--asan|--tsan|--ubsan]
 blood run [ENTRY|FILE.blood] [-- ARGS...]
 blood guide [topic]            # offline cards: language ownership effects bytes concurrency
-                               #   testing ui perf ffi style naming traps packages std
-blood show --sig|--docs SYM    # one definition (e.g. std.sys.run_bytes)
+                               #   testing ui perf ffi style naming traps packages std upgrading
+blood show --sig|--docs SYM    # one definition (e.g. std.sys.Fs.read_text); --callers
 blood map --sig 'std.text.*'   # public signatures; --kind fn|type|trait|impl|test
 blood pkg add csv | github:owner/repo@v1.0.0   # then: blood pkg lock
+blood pkg remove NAME | update [NAME] | fetch | why NAME | info NAME
+blood update [--check]         # install latest compiler; blood toolchain use|install|list X.Y.Z
+blood rewrite --to X.Y.Z [--from A.B.C] [--apply]  # migrate API/syntax between versions
 blood bench / blood profile / blood lsp
 ```
 
 - Inner loop: `blood test` (checks selected tests + what they reach). Finish gate: `blood check` + `blood lint`.
-- Traps: built binaries exit 101; uncaught failures exit 1; `blood test` exits 2 on zero matched tests.
+- Traps: built binaries exit 101 on traps; uncaught failures exit 1; `blood test` exits 2 on zero matched tests.
 - A "store" directory (`--db DIR`, `$BLOOD_DB`) backs every project; verdicts sync disk edits.
 
 ## Lexical basics
@@ -110,9 +118,9 @@ let x = 300i64.to_u8()         // 44: conversion wraps, never traps
 
 - `str` = owned UTF-8 (≤23B inline, else heap); `view str` borrows; `[u8]` auto-borrows from `str`, `Vec<u8>`, `Bytes`, `b"…"`.
 - `s[a..b]` slices with optional bounds; on `str` must land on UTF-8 boundaries (`utf8_boundary` trap). `s[a..b]` **may allocate** as an owned `str` — write `let t: view str = s[a..b]` to guarantee a borrow. Use `to_owned()`/`.clone()` to keep one.
-- `.trim()` returns an owned copy (exception to the `to_*` rule); `.trim_view()` borrows. `.split(str)->Vec<str>`, `.lines()`, `.replace(a, b)`, `.starts_with/ends_with/contains`, `.find(str)->u64 fails { NotFound }`, `.chars()` (iterate `u32`), `.floor_char_boundary(u64)`.
-- `std.text.show<T: Show>(T) -> str`; `from_utf8(Vec<u8>) / from_utf8_slice([u8]) -> str fails { Malformed }`; `from_utf8_lossy(d)` (U+FFFD); `push_u64(mut s, u64)`.
-- `std.bytes.Bytes` = growable byte buffer: `Bytes.new() / with_capacity(n)`, `push_byte/push_str/push_bytes/push_u64/push_i64`, `push_u{16,24,32,64}_{le,be}`, `clear()`, `view_of() -> [u8]`, `slice_mut(a, b)`, `to_str()? fails { Malformed }`, `into_vec(move b)` (zero copy), `from_vec(move v)`.
+- `.trim()` returns an owned copy (exception to the `to_*` rule); `.trim_view()` borrows. `.split(str)->Vec<str>`, `.lines()`, `.replace(a, b)`, `.starts_with/ends_with/contains`, `.find(str)/.find_from(str, u64)->u64 fails { NotFound }`, `.chars()` (iterate `u32`), `.floor_char_boundary(u64)`.
+- `std.text.show<T: Show>(T) -> str`; `from_utf8(Vec<u8>) / from_utf8_slice([u8]) -> str fails { Malformed }`; `from_utf8_lossy(d)` (U+FFFD); `push_u64/push_i64(mut s, u64|i64)`, `split_views(s, sep) -> Vec<view str>`.
+- `std.bytes.Bytes` = growable byte buffer: `Bytes.new() / with_capacity(n) / zeroed(n)`, `push_byte/push_str/push_bytes/push_u64/push_i64`, `push_u{16,24,32,64}_{le,be}`, `resize(n, fill)`, `clear()`, `view_of() -> [u8]`, `slice_mut(a, b)`, `to_str()? fails { Malformed }`, `to_str_range(a, b)?`, `into_str(move b)?` (zero copy), `into_vec(move b)` (zero copy), `from_vec(move v)`.
 - Collect untrusted bytes in `Bytes`, then `to_str()?` — never `push_byte` non-ASCII into a `str`.
 - `std.bytes.Reader.new(src)` (zero-alloc over `[u8]`): `u8()`, `u{16,32,64}_{le,be}()`, `take(n)`, `skip(n)`, `pos()`, `remaining()`. `Writer.new()`: matching `push_*` + `push_hex`.
 - Framing: `put_u32_be(at, x)` writes within `0..len()`. `b.consume(count)` drops a prefix, O(1).
@@ -121,6 +129,7 @@ let x = 300i64.to_u8()         // 44: conversion wraps, never traps
 
 ```blood
 let v: Vec<u64> = []                       // typed by use; Vec.new<T>() explicit
+let z = Vec.filled(8, 0u64)                // n copies
 v.push(1)                                  // stores by move
 v.append_move(mut more)                    // O(1) steal
 let x = v[i]                               // borrow, traps bounds_check
@@ -130,13 +139,15 @@ let x = v.get_cloned(i)                    // Option<T>, clones
 v.retain { x => x % 2 == 0 }               // filter in place (v.filter clones)
 for x in mut v { x += 1 }                  // edit in place
 for x in move v { use(x) }                 // drain, consumes
-let s: [u64] = v.view_of()                 // borrow whole Vec
+let s: [u64] = v.view_of()                 // borrow whole Vec (view_of_mut for mut)
 v.truncate(n) v.clear() v.reserve(spare) v.sort() v.sort_by { a, b => a.n.cmp(b.n) }
+v.remove(i)? v.swap_remove(i)?             // remove shifts; swap_remove fills with last
+v.slice(0, 2) v.slice_mut(0, 2)            // clone slice / borrow mut slice
 std.Vec.replace(mut v, i, move x)          // swap a slot (move v[i] is refused)
 std.Vec.take(mut v, i)                     // take out, leaves default
 ```
 
-- `Map<K, V>` / `Set<T>` (prelude; `K: Eq + Hash`; insertion order until `.remove`): `Map.new()`, `mut .insert(move k, move v)`, `mut .remove(K) -> Option<V>`, `.contains(K)`, `.len()`, `.get(K) -> V fails { NotFound }` (**clones**), `.lookup(K) -> Option<V>`, `.get_view(K) -> Option<view V>`, `.keys_view() -> [K]`, `.for_each((K, V) -> () fails E) fails E`.
+- `Map<K, V>` / `Set<T>` (prelude; `K: Eq + Hash`; insertion order until `.remove`): `Map.new()`, `mut .insert(move k, move v)`, `mut .remove(K) -> Option<V>`, `mut .shift_remove(K) -> Option<V>` (keeps order), `.contains(K)`, `.len()`, `.get(K) -> V fails { NotFound }` (**clones**), `.lookup(K) -> Option<V>`, `.get_view(K) -> Option<view V>` (`.get_view_str(str)`), `.keys_view() -> [K]`, `.for_each((K, V) -> () fails E) fails E`. `Set`: `Set.new()`, `mut .insert(x) -> bool`, `mut .remove(x)/.shift_remove(x) -> bool`, `.contains(x)`, `.items_view() -> [T]`, `.for_each`.
 - `std.OrderedMap<K, V>`: keeps order on `.remove` (`key_view_at(i)`, `value_view_at(i)`).
 - **`Map`/`Set`/`OrderedMap` are unseeded → HashDoS-able**: use `std.SecureMap<K, V>` (SipHash-1-3) for untrusted keys.
 - `VecDeque`: `pop_front` instead of `Vec.remove(0)` (O(n) shift).
@@ -193,6 +204,7 @@ match move x { .Some(v) => use(v) }     // consume the payload
 
 ```blood
 let k = if c { x } else { 0 }          // if is an expression
+let evens = [x for x in 0..n if x % 2 == 0]  // comprehension -> Vec; x: T binder optional; no map comprehensions
 for i in 0..n { .. }                   // half-open; 1..=n inclusive
 for x in xs { .. }                     // borrow
 for x in mut xs { .. }                 // edit in place (no aliasing xs in body)
@@ -220,7 +232,7 @@ errdefer cleanup()                     // only on failure; cannot fail itself
 fn f(x: T) -> U needs { S } fails { E } { .. }     // return type BEFORE needs/fails
 fn scaled(a: i64, b: i64 = 0, c: f32 = 1.0) -> f32  // trailing defaults
 fn contract(n: u64) -> u64 requires n > 0 ensures { r => r > 0 } { n * 2 }
-pub fn main() -> u8 { 0 }                 // exit status; std.os.args()[0] = first arg
+pub fn main() -> u8 { 0 }                 // exit status; std.os.args()[0] = first arg (needs std.sys.Env)
 ```
 
 - `needs { .. }`: services/bundles the body uses (never a layer/value/fn). `fails { .. }`: error types.
@@ -301,30 +313,31 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 - `let .Some(v) = x else { .. }` consumes `x`; `if x is .Some(v)` borrows.
 - Returned views must come from params/globals (`from { a, b }` sets the ceiling); locals can't escape (`view_escapes`). Arena slices live only inside `provide { std.mem.Arena } { .. }`.
 - Views don't keep buffers alive. Slices: keep `let t: view str = s[a..b]` annotations.
-- **Clone ladder**: (1) borrow (`view`, `get_view`, `view_of`, `v[i]`) → (2) `move` into a sink → (3) `.to_owned()`/`.to_vec()` (own a view) → (4) `.clone()` (duplicate an owner). `as_*` borrows, `to_*` copies, `into_*` consumes, `from_*` constructs.
-- **Linear types** consumed exactly once: `std.os.Fd`, `Shared<T>`, `Task<T, E>`, channels. Release via `defer`/`errdefer`, `close(move x)`. Swap slots: `std.mem.take(mut x)`, `std.mem.replace(mut x, move v)`.
+- **Clone ladder**: (1) borrow (`view`, `get_view`, `view_of`/`view_of_mut`, `v[i]`) → (2) `move` into a sink → (3) `.to_owned()`/`.to_vec()` (own a view) → (4) `.clone()` (duplicate an owner). `as_*` borrows, `to_*` copies, `into_*` consumes, `from_*` constructs.
+- Taking an owning/linear part from a borrowed value needs `.clone()`; a returned read-only slice can't be written through — use `.view_of_mut()`/`slice_mut`.
+- **Linear types** consumed exactly once: `std.os.Fd`, `std.os.DirFd`, `Shared<T>`, `Task<T, E>`, channels, `kv.KvDb`. Release via `defer`/`errdefer`, `close(move x)`. Swap slots: `std.mem.take(mut x)`, `std.mem.replace(mut x, move v)`.
 - No hidden clones: `Vec.get`/`Map.get`/`json.Value.get` **clone** — use `get_view`. `append_cloned` → `append_move`/`append_copy`. Reuse with `.clear()` (keeps capacity).
 - `?Discard` accepts linear values: `Vec.new_linear<T>()`, `push_linear`/`pop_linear`, `drain_with`.
 
 ## Concurrency
 
 ```blood
-scope {                        // joins on exit
+scope(max_concurrency = N) {   // joins on exit; waiting forks may run queued work
     let t = fork { work() }    // -> linear Task<T, E>
     let r = all { a(), b() }   // failure cancels + joins siblings, then propagates
     let r = race { a(), b() }  // first result wins; race_ok = first success
     let r = with_timeout(ms) { slow() }   // fails std.tasks.Timeout
     let ok = t.join(move t)?   // Result<T, E>; join_ok; cancel(move t)
 }
-std.tasks.par_map(items, f)    // order kept; par_for, par_map_dynamic, par_for_chunks_mut
+std.tasks.par_map(items, f)    // order kept; par_for; par_map_dynamic(items, chunk_len, f); par_for_chunks_mut(items, chunk_len, f)
 ```
 
 - Task code `needs { std.tasks.Tasks }`; `main` provides `std.tasks.PoolTasks` (OS threads; inline on wasm32). Tests on `--engine vm` run fibers with `SimClock` (virtual time, `--replay` tokens).
 - Workers reach only `shareable` services/state: `Mutex`, `Atomic`, channels, most `std.sys` I/O — not `std.os`/C.
 - `std.sync.Mutex<T>` (inline, linear): `Mutex.new(move v)`, `m.with { mut v => .. }`, `into_inner(move m)`. Re-entry/poison traps; failure unlocks.
 - `std.sync.Atomic<T>`: `load/store/fetch_add/compare_exchange` + `std.sync.Ordering.{Relaxed,Acquire,Release,AcqRel,SeqCst}`; `Shared.new_atomic<u64>(0)` escapes scopes.
-- `std.sync.Shared<T>` (linear atomic-RC): `new(v)`, `x.share()` inside `fork { .. }`, `with(f)`, `new_mutex(v)`/`with_mutex`/`try_with_mutex`, `release`/`release_mutex`/`release_with(move x) { move v => .. }`.
-- `std.sync.Channel<T>` (linear MPMC FIFO): `Channel.new(cap)`, `ch.try_send/recv` (`.Ok/.Err(.Full|.Empty|.Closed)`), `ch.send/recv` block, `recv() fails { ChannelClosed }`, `Channel.close(ch)` wakes waiters, consume via `release(move ch)`/`close_drain(move ch) { move item => .. }`/`into_vec(move ch)`. Sinks: `ch.sink()`, `Sink.share(s)`, `Sink.close(s)`, `Sink.release(move s)` (last sink closes).
+- `std.sync.Shared<T>` (linear atomic-RC): `new(v)`, `x.share()` inside `fork { .. }`, `with(f)`, `new_mutex(v)`/`with_mutex`/`try_with_mutex`, `release`/`release_mutex`/`release_atomic`/`release_with(move x) { move v => .. }`.
+- `std.sync.Channel<T>` (linear MPMC FIFO): `Channel.new(cap)` (0 = unbounded), `ch.try_send(move item)` gives `.Ok(())` / `.Err(.Full { item } | .Closed { item })`; `ch.try_recv()` gives `.Ok(item)` / `.Err(.Empty | .Closed)`; `ch.send/recv` block, `recv() fails { ChannelClosed }`, `Channel.close(ch)` borrows handle and wakes waiters, consume via `Channel.release(move ch)`/`close_drain(move ch) { move item => .. }`/`into_vec(move ch)`. Sinks: `ch.sink()`, `Sink.share(s)`, `Sink.close(s)`, `Sink.release(move s)` (last sink closes).
 - Cancel: `scope_token() -> CancelToken`, `CancelSource { new, token, share, cancel, close }`.
 
 ## Testing
@@ -342,7 +355,7 @@ test "fuzz me" (seed: u64, mut t: std.Tape) {
 - `assert` traps without `std.test.Asserts`; in tests it shows both values. `dbg(expr)` returns the value, prints to stderr (stripped in release).
 - `std.r#test.TempDir` (linear): `with_prefix("t")?`, `.path()`, `.join(rel)`, `close(move t)`. `provide { std.sys.MemFs }` keeps `std.sys.Fs` in memory; `Clock.TestControl`/`Env.TestControl`/`Stdio.CaptureControl` steer test layers.
 - `pkg/verify` property testing: `verify.property(seed: 494, trials: 200) { mut t => assert prop(t.draw<u64>()) }`; model-based: `verify.spec<M, S, A>(model)` + drivers `explore`, `liveness`, `conform`, `linearizable` (`proof.assert_ok()`).
-- Flags: `-k TEXT`, `--list`, `--seeds N|START:COUNT`, `--fuzz N|Ns`, `--replay TOKEN`, `--engine vm|native`, `--trace TEST`, `--show-output`, `--update`, `--slowest N`.
+- Flags: `-k TEXT`, `--exact`, `--tag A`/`--skip-tag A`, `--all-reaching`, `--list`, `--failed`, `--last`, `--seed N`, `--seeds N|START:COUNT`, `--fuzz N|Ns`, `--replay TOKEN`, `--engine vm|native`, `--trace` (switch; pass TEST or TOKEN positionally), `--guard`, `--asan|--tsan|--ubsan`, `--timeout SEC`, `--show-output`, `--update`, `--slowest N`.
 
 ## Packages & manifests
 
@@ -360,7 +373,7 @@ Package {
 ```
 
 - Only `name` is required. Sources: `.Blood` (release tag), `.Path { path: "../shared" }`, `.Git { url, tag|branch|rev, path? }`. `package.lock` pins contents.
-- `caps` limits host access (`[]` = none; omitted = all): `.Fs .Net .Process .Env .Stdio .Tty .Clock .Random .Db .Scheduler`. `caps` can't stop caller-passed `needs { std.sys.Env }`.
+- `caps` limits host access (`[]` = none; omitted = all): `.Fs .Net .Process .Env .Stdio .Tty .Clock .Random .Db .Scheduler`; tests use separate `test_caps`. `caps` can't stop caller-passed `needs { std.sys.Env }`.
 - Transitive deps needing access get a `Grant` whose `via` starts at your direct dep. Fetched `grants` are ignored. C code needs `ffi`/`allow_ffi`/`allow_callbacks`.
 - `Workspace { members: ["app", "pkg/*"] }`; `toolchain: "X.Y.Z"` pins the compiler (`blood toolchain use X.Y.Z`).
 - Tests live in `*_tests.blood` siblings (`Batch "tests"` marks). No central registry: push to Git, tag it, depend as `github:owner/repo@v1.0.0`.
@@ -385,25 +398,26 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 ## Everyday std (condensed)
 
 ```
-str:   .len() .byte(u64) .is_empty() .starts_with/ends_with/contains(str) .find(str)->u64 fails{NotFound}
-       mut .push(str) .trim()->str (owned!) .split(str)->Vec<str> .lines() .replace(a,b)->str .chars()
-std.text: show<T:Show>(T)->str join(Vec<str>,str)->str push_u64(mut s,u64) from_utf8(_slice)->str fails{Malformed}
-Bytes:  Bytes.new() .push_byte(u8) .push_str(str) .push_bytes([u8]) .push_u64(u64) .push_u{16,32,64}_{le,be}
-       .clear() .view_of()->[u8] .to_str()->str fails{Malformed} .into_vec(move)->Vec<u8> Bytes.from_vec(move v)
-Vec:    [] Vec.new/with_capacity<T>() .len() .push(move x) .pop()->T fails{NotFound} .contains(T)
+str:   .len() .byte(u64) .is_empty() .starts_with/ends_with/contains(str) .find(str)/.find_from(str,u64)->u64 fails{NotFound}
+       mut .push(str) .trim()->str (owned!) .trim_view()->view str .split(str)->Vec<str> .lines() .replace(a,b)->str .chars()
+std.text: show<T:Show>(T)->str join(Vec<str>,str)->str push_u64/push_i64(mut s,u64|i64) split_views(s,sep)->Vec<view str> from_utf8(_slice)->str fails{Malformed}
+Bytes:  Bytes.new()/with_capacity(n)/zeroed(n) .push_byte(u8) .push_str(str) .push_bytes([u8]) .push_u64(u64) .push_u{16,32,64}_{le,be}
+       .resize(n,fill) .clear() .view_of()->[u8] .to_str()->str fails{Malformed} .to_str_range(a,b)? .into_str(move)->str? (zero copy) .into_vec(move)->Vec<u8> Bytes.from_vec(move v)
+Vec:    [] Vec.new<T>()/with_capacity(n)/filled(n,x) .len() .push(move x) .pop()->T fails{NotFound} .contains(T)
        .get(i)->T fails{NotFound} (clones) .get_view(i)->Option<view T> .get_cloned(i)->Option<T>
-       .view_of()->[T] .slice_mut(a,b)->[T] .sort_by((T,T)->Ordering fails E) fails E .retain(f) .clear()
-Map:    Map.new<K,V>() mut .insert(move k,move v) mut .remove(K)->Option<V> .contains(K) .len()
-       .get(K)->V fails{NotFound} (clones) .lookup(K)->Option<V> .get_view(K)->Option<view V> .for_each(f)
-num:    parse_u64/parse_i64(str)->u64 fails{Malformed,Overflow} parse_f64(str)->f64 fails{Malformed}
+       .view_of()->[T] .view_of_mut()->[T] .slice_mut(a,b)->[T] .slice(a,b)->Vec<T> .remove(i)? .swap_remove(i)? .sort_by((T,T)->Ordering fails E) fails E .retain(f) .clear()
+Map:    Map.new<K,V>() mut .insert(move k,move v) mut .remove(K)/.shift_remove(K)->Option<V> .contains(K) .len()
+       .get(K)->V fails{NotFound} (clones) .lookup(K)->Option<V> .get_view(K)->Option<view V> .get_view_str(str) .for_each(f)
+Set:    Set.new<T>() mut .insert(move x)->bool mut .remove(x)->bool .contains(x) .items_view()->[T] .for_each(f)
+num:    parse_u64(str)->u64 / parse_i64(str)->i64 fails{Malformed,Overflow} parse_f64(str)->f64 fails{Malformed}
        min/max/clamp(move a,move b) .to_u64()/.to_i64()/.to_u8()/.to_f64() .checked_add .wrapping_add
 Option: .Some(v) .None .is_some() .is_none() o??fb | move: .unwrap_or(move fb) .map(f)
 Result: ? propagates .is_ok() .is_err() | move: .ok()->Option<T> .err()->Option<E>
 Fs:     read_text(str)->str fails{IoError,Malformed} read(str)->Vec<u8> write(str,Vec<u8>) write_text(str,str)
-        list(str)->Vec<DirEntry> exists(str)->bool make_dir_all(str) open(str,OpenHow)->os.Fd
-Stdio:  eprintln(str) write_out([u8]) read_in(mut Bytes)->u64 fails{IoError} | os: args()->Vec<str> print(str)
+        list(str)->Vec<DirEntry> exists(str)->bool make_dir_all(str) open(str,OpenHow)->os.Fd close_quiet(move fd)
+Stdio:  eprintln(str) write_out([u8]) read_in(mut Bytes)->u64 fails{IoError} read_all_bytes(cap)->Bytes | os: args()->Vec<str> (needs Env) print(str) (needs Libc)
 json:   encode<T:std.Json>(T)->str decode<T:std.Json>(str)->T fails{json.Bad} Cursor.new([u8]) .field(str) .as_u64()
-path:   join(str,str)->str parent(str)->str fails{NotFound} normalize(str)->str OsPath.from_str(str)->OsPath
+path:   join(str,str)->str parent(str)->str fails{NotFound} normalize(str)->str relative(base,p)->str OsPath.from_str(str)->OsPath
 test:   std.r#test.TempDir.with_prefix(str)->TempDir needs{Env,Fs} fails{IoError} .close(move t) | provide{MemFs}
 ```
 
@@ -455,3 +469,4 @@ Contextual: `is in where from needs fails catch extern service layer bundle defa
 13. `Map`/`Set`/`OrderedMap` are unseeded → HashDoS. `std.SecureMap` for untrusted keys.
 14. Traps skip `defer`/`errdefer`; `defer` actions can't jump out (no early `return`/`?`).
 15. Never derive or impl `Clone` — `.clone()` is built in and structural. `region`/`recur`/`copy`/`as` are reserved: `r#region` as an identifier.
+16. Taking an owning/linear part from a borrowed value needs `.clone()`; writing through a returned read-only slice is refused — use `.view_of_mut()`/`.slice_mut()`.
