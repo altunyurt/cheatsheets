@@ -114,7 +114,15 @@ fn demo() {
 ## Scalars
 
 - Integer arithmetic (`+ - *`, unary `-`) **traps on overflow in both dev and release** (`integer_overflow`). Division by zero, `MIN / -1`, `MIN % -1`, and shift counts at or above the width (`shift_out_of_bounds`) also trap.
-- `@overflow(wrap)` on a function wraps `+ - *` and unary `-`, and masks shift counts; `/` and `%` stay checked. Per-operation alternatives include `checked_add`/`checked_div` (which fail), `wrapping_add` (which wraps), `rotate_left`/`rotate_right` and `reverse_bits` (signed and unsigned), and `swap_bytes` (unsigned only).
+- `@overflow(wrap)` on a function wraps `+ - *` and unary `-`, and masks shift counts; `/` and `%` stay checked.
+
+| Per-op alternative | Behavior |
+|---|---|
+| `checked_add` / `checked_div` | Return a failure instead of trapping |
+| `wrapping_add` | Wraps |
+| `rotate_left` / `rotate_right`, `reverse_bits` | Work on signed and unsigned integers |
+| `swap_bytes` | Unsigned integers only |
+
 - `/` truncates toward zero; `%` takes the sign of the left operand (`-7 % 3 == -1`).
 - There is no `as` cast: write `x.to_u64()`, `x.to_i64()`, `x.to_u8()`. Integer-to-integer conversions never trap: they keep the low bits when narrowing and sign- or zero-extend when widening (`(-4i64).to_u64() == 18446744073709551612`). Float-to-int conversions truncate and saturate: NaN becomes 0, and out-of-range values clamp to the nearest endpoint.
 - Implicit widening happens only for unsigned values: comparisons zero-extend the narrower side, and shifts zero-extend a narrower unsigned count when the left operand is unsigned. Thus `i < x` and `x >> i` work for `i: u32`, `x: u64`; arithmetic and bitwise operations do not widen.
@@ -135,11 +143,9 @@ let x = 300i64.to_u8()         // 44: conversions wrap, never trap
 
 - `str` is owned UTF-8 (up to 23 bytes inline, otherwise heap); `view str` borrows. `[u8]` auto-borrows from `str`, `Vec<u8>`, `std.bytes.Bytes`, arrays `[u8; N]`, and `b"…"`.
 - `s[a..b]` slices with optional bounds. On `str`, bounds must land on UTF-8 boundaries (`utf8_boundary` trap). The result may allocate as an owned `str`; write `let t: view str = s[a..b]` to force a borrow. Use `.to_owned()`/`.clone()` to keep an owned copy.
-- `.trim()` returns an owned copy (an exception to the `to_*` rule); `.trim_view()` borrows. Other methods: `.split(str) -> Vec<str>`, `.lines()`, `.replace(a, b)`, `.starts_with`, `.ends_with`, `.contains`, `.find(str)` / `.find_from(str, from) -> u64 fails { NotFound }`, `.chars()` (iterates `u32`), `.floor_char_boundary(u64)`.
-- `std.text.show<T: Show>(T) -> str`; `std.text.from_utf8(Vec<u8>)` / `from_utf8_slice([u8]) -> str fails { Malformed }`; `from_utf8_lossy(bytes)` replaces invalid bytes with U+FFFD; `push_u64`/`push_i64(mut s, n)`; `split_views(s, move sep) -> Vec<view str>`.
-- `std.bytes.Bytes` is a growable byte buffer: `Bytes.new()`, `with_capacity(n)`, `zeroed(n)`, `push_byte(u8)`, `push_str(str)`, `push_bytes([u8])`, `push_u64(u64)`, `push_i64(i64)`, `push_u{16,24,32,64}_{le,be}`, `resize(n, fill)`, `clear()`, `view_of() -> [u8]`, `slice_mut(a, b)`, `to_str()? fails { Malformed }`, `to_str_range(a, b)`, `into_str(move b)` (validates and reuses storage; fails `Malformed`), `into_vec(move b)` (zero copy), and `Bytes.from_vec(move v)`.
-- For untrusted input, collect bytes in `Bytes` and call `to_str()?`. Never call `str.push_byte` with a non-ASCII byte (`requires b < 128`).
-- `std.bytes.Reader.new(src)` is a zero-allocation, `Copy` reader over `[u8]`: `u8()`, `u{16,32,64}_{le,be}()`, `take(n)`, `skip(n)`, `pos()`, `remaining()`. The `u*`, `take`, and `skip` methods return `Option`; `pos()` and `remaining()` return `u64`. `std.bytes.Writer.new()` offers `push_u8`, `push_u{16,32,64}_{le,be}`, `push_bytes`, `push_hex`, `view_of()`, and `into_vec()`.
+- `.trim()` returns an owned copy (an exception to the `to_*` rule); `.trim_view()` borrows. Method and free-function signatures are in the [Everyday std](#everyday-std-condensed) tables.
+- For untrusted input, collect bytes in the growable `std.bytes.Bytes` buffer and call `to_str()?`. Never call `str.push_byte` with a non-ASCII byte (`requires b < 128`).
+- `std.bytes.Reader.new(src)` is a zero-allocation, `Copy` cursor over `[u8]`; `std.bytes.Writer` builds bytes and hands them back with `view_of()`/`into_vec()`. See the Everyday std tables for their APIs.
 - Framing: `put_u32_be(at, x)` writes within the current length; out-of-range writes trap. `b.consume(count)` drops a prefix: O(1) when consuming the whole buffer, otherwise it moves the remaining tail to offset 0.
 
 ## Collections
@@ -172,8 +178,18 @@ for x in move v { use(x) }                 // drains/consumes the Vec (FIFO)
 ```
 
 - `Map<K, V>` and `Set<T>` are prelude types (`K`/`T: Eq + Hash`). `Map` keeps insertion order until `.remove`; `.shift_remove` also preserves it.
-- `Map` API: `Map.new()`, mut `.insert(move k, move v)`, `.remove(K) -> Option<V>`, `.shift_remove(K) -> Option<V>`, `.contains(K)`, `.len()`, `.get(K) -> V fails { NotFound }` (**clones**), `.lookup(K) -> Option<V>` (**clones**), `.get_view(K) -> Option<view V>`, `.get_view_str(str)`, `.keys_view() -> [K]`, `.for_each((K, V) -> () fails E) fails E`.
-- `Set` API: `Set.new()`, mut `.insert(x) -> bool`, `.remove(x)`/`.shift_remove(x) -> bool`, `.contains(x)`, `.items_view() -> [T]`, `.for_each`.
+
+| Operation | `Map<K, V>` | `Set<T>` |
+|---|---|---|
+| construct | `Map.new<K, V>()` | `Set.new<T>()` |
+| insert | `mut .insert(move k, move v)` | `mut .insert(move x) -> bool` |
+| remove | `mut .remove(K) -> Option<V>` | `mut .remove(x) -> bool` |
+| remove, keep order | `mut .shift_remove(K) -> Option<V>` | `mut .shift_remove(x) -> bool` |
+| contains / len | `.contains(K)`, `.len()` | `.contains(x)`, `.len()` |
+| get (clones) | `.get(K) -> V fails { NotFound }`, `.lookup(K) -> Option<V>` | — |
+| borrow | `.get_view(K) -> Option<view V>`, `.get_view_str(str)` | `.items_view() -> [T]` |
+| keys / iterate | `.keys_view() -> [K]`, `.for_each((K, V) -> () fails E) fails E` | `.for_each` |
+
 - `std.OrderedMap<K, V>` keeps insertion order even on `.remove`; borrow by index with `key_view_at(i)` / `value_view_at(i)`.
 - `Map`, `Set`, and `std.OrderedMap` use an unseeded hash, so hostile keys can cause HashDoS. Use `std.SecureMap<K, V>` (keyed SipHash-1-3) for untrusted keys.
 - Use `std.VecDeque` and `pop_front` instead of `Vec.remove(0)` (which shifts the tail).
@@ -285,7 +301,13 @@ schedule({ => refresh() })                // 0-arg in argument position
 let f: fn(u64) -> u64 = { x => x + 1 }    // stored closures cannot capture, need, or fail
 ```
 
-- Types: `A -> B` (read borrow, right-associative), `() -> R`, `(A, B) -> R`, `((A, B)) -> R`, `(mut T) -> R`, `(move T) -> R`, optionally followed by `from { x }` then `fails E`.
+| Type form | Meaning |
+|---|---|
+| `A -> B` | Read-borrow callback; right-associative (`A -> B -> C` is `A -> (B -> C)`) |
+| `() -> R`, `(A, B) -> R`, `((A, B)) -> R` | Zero-, multi-, and tuple-argument callbacks |
+| `(mut T) -> R`, `(move T) -> R` | Mutable or owned parameter |
+| `... from { x } fails E` | Optional origin ceiling, then failure set |
+
 - A parameter of type `T -> R` is second-class: call it or pass it on. To store or return it, declare `fn(T) -> R`; only functions or no-capture closures with no `needs`/`fails`/`requires` can be stored that way.
 - Capturing closures go straight into calls, and a closure literal cannot name a failure set (it uses the callback's `fails E`). Inline `Shared.with_mutex` callbacks may use `fail`/`?`.
 - In `if`/`while`/`for`/`match` headers, parenthesize a trailing-brace closure or its call: `if xs.any({ x => x > 0 }) { .. }`.
@@ -331,7 +353,12 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 - `provide { S.Live, S.Auth, S.Log }` puts `S.Log` closest to the body. A wrapping layer is `layer S.Wrap: S needs { S } { .. }`; a trailing `..` delegates omitted operations to the outer `S`.
 - `provide { std.sys.Host }` is roots-only and bundles Fs, Clock, Process, Net, Unix, Dns, Poll, Signals, Env, Stdio, Tty, Random, and TlsRoots — but not `std.os.Libc` or `std.tasks.*`. Prefer the narrowest service you need.
 - Stateful layers can take `view`/`move` parameters (`mut` is refused), declare `fails { .. }`, bind `let` steps, and register `defer`/`errdefer` cleanup.
-- Common test layers: `std.sys.Clock.{Fixed, Test}`, `std.sys.Stdio.{Null, Capture}`, `std.sys.MemFs`, and `std.sys.Random.Fixed`. For in-memory sockets, `std.sim.NetEnv` bundles network, clock, and poll test layers (provide it after `std.sim.SimTapeStore`, `std.sim.SimClockStore`, and `std.sim.SimNetStore`).
+- Common test layers:
+  - Clock: `std.sys.Clock.{Fixed, Test}`
+  - Stdio: `std.sys.Stdio.{Null, Capture}`
+  - Filesystem: `std.sys.MemFs`
+  - Random: `std.sys.Random.Fixed`
+  - Network + clock + poll tests: `std.sim.NetEnv` (provide after `std.sim.SimTapeStore`, `std.sim.SimClockStore`, and `std.sim.SimNetStore`)
 - An eligible default layer (stateless, parameterless, infallible) is wired automatically when `main` declares `needs { Service }`; tests still use `provide`.
 
 ## Ownership rules (no lifetime syntax)
@@ -348,8 +375,14 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 - Keep `let t: view str = s[a..b]` annotations so slicing borrows instead of allocating.
 - **Clone ladder**: (1) borrow (`view`, `get_view`, `view_of`/`view_of_mut`, `v[i]`) → (2) `move` into a sink → (3) `.to_owned()`/`.to_vec()` to own a view → (4) `.clone()` to duplicate an owner. `as_*` borrows, `to_*` copies, `into_*` consumes, `from_*` constructs.
 - Taking an owning or linear value from a borrowed place needs `.clone()`. A returned read-only slice cannot be written through; use `.view_of_mut()` or `.slice_mut()`.
-- **Linear types** are consumed exactly once. Examples include `std.os.Fd`, `std.os.DirFd`, `Shared<T>`, `std.tasks.Task<T, E>`, channels, and `kv.KvDb`. Release them with `defer`/`errdefer` or `close(move x)`; swap slots with `std.mem.take(mut x)` / `std.mem.replace(mut x, move v)`.
-- There are no hidden clones. `Vec.get`, `Map.get`, `Map.lookup`, and `std.json.Value.get` clone on a hit — use `get_view` (or `get_view_str`). Prefer `append_move`/`append_copy` over `append_cloned`, and reuse containers with `.clear()` (which keeps capacity).
+- **Linear types** are consumed exactly once. Examples include `std.os.Fd`, `std.os.DirFd`, `Shared<T>`, `std.tasks.Task<T, E>`, channels, and `kv.KvDb`.
+  - Release: `defer`/`errdefer`, or `close(move x)`
+  - Swap slots: `std.mem.take(mut x)`, `std.mem.replace(mut x, move v)`
+- There are no hidden clones:
+  - `Vec.get`, `Map.get`, `Map.lookup`, and `std.json.Value.get` clone on a hit
+  - borrow instead with `get_view` or `get_view_str`
+  - prefer `append_move`/`append_copy` over `append_cloned`
+  - reuse containers with `.clear()` (keeps capacity)
 - `?Discard` accepts linear values: `Vec.new_linear<T>()`, `push_linear`/`pop_linear`, and `drain_with`.
 
 ## Concurrency
@@ -371,11 +404,35 @@ std.tasks.par_map(items, f)    // keeps order; also par_for, par_map_dynamic(ite
 - `all` joins arms into a tuple; a failure cancels and joins siblings, then propagates. `race` returns the first result and cancels/joins the rest; `race_ok` waits for the first success, or returns the first error.
 - `with_timeout(d)` takes a `std.time.Duration` (for example `std.time.millis(ms)`) and fails `std.tasks.Timeout`; cancellation wakes `sleep`, channel operations, waits, and socket waits (not `Semaphore.acquire` or `Latch.wait`).
 - Workers capture only `Shareable` values and reach only shareable state/services (`Mutex`, `Atomic`, channels, most `std.sys` I/O), not `std.os` or C calls.
-- `std.sync.Mutex<T>` is inline and linear: `Mutex.new(move v)`, `m.with { mut v => .. }`, `into_inner(move m)`. Re-entry or poisoning traps; a failure unlocks.
-- `std.sync.Atomic<T>`: `Atomic.new(move v)`, `load(order)`, `store(value, order)`, `fetch_add(value, order)`, `compare_exchange(expected, desired, ok_order, fail_order) -> (T, bool)`, and `into_inner(move a)`. Ordering constants are `std.sync.Ordering.{Relaxed, Acquire, Release, AcqRel, SeqCst}`. `Shared.new_atomic<u64>(0)` escapes scopes.
-- `std.sync.Shared<T>` is linear atomic reference counting: `Shared.new(v)`, `x.share()` inside `fork { .. }`, `with(f)`, `new_mutex(v)`, `with_mutex(f)`, `try_with_mutex(f)`, and `release`/`release_mutex`/`release_atomic`/`release_with(move x) { move v => .. }`.
-- `std.sync.Channel<T>` is a linear MPMC FIFO: `Channel.new(cap)` (`0` = unbounded). `try_send(move item)` returns `.Ok(())` or `.Err(.Full { item } | .Closed { item })`; `try_recv()` returns `.Ok(item)` or `.Err(.Empty | .Closed)`. `send` blocks and returns a `Result`; `recv()` blocks and fails `ChannelClosed`. `Channel.close(ch)` borrows the handle and wakes waiters. Consume a channel with `Channel.release(move ch)`, `close_drain(move ch) { move item => .. }`, or `into_vec(move ch)`. Sinks: `ch.sink()`, `Sink.share(s)`, `Sink.close(s)`, and `Sink.release(move s)` (the last sink closes).
-- Cancellation: `std.tasks.scope_token() -> CancelToken`; `CancelSource` has `new`, `token`, `share`, `cancel`, `close`; `CancelToken` has `is_cancelled`, `cancel`, `wait`, and `wait_timeout`.
+- `std.sync.Mutex<T>` is inline and linear; re-entry or poisoning traps, and a failure unlocks:
+  - `Mutex.new(move v)`
+  - `m.with { mut v => .. }`
+  - `into_inner(move m)`
+- `std.sync.Atomic<T>`:
+  - `Atomic.new(move v)`
+  - `load(order)`
+  - `store(value, order)`
+  - `fetch_add(value, order)`
+  - `compare_exchange(expected, desired, ok_order, fail_order) -> (T, bool)`
+  - `into_inner(move a)`
+  - Ordering constants: `std.sync.Ordering.{Relaxed, Acquire, Release, AcqRel, SeqCst}`
+  - `Shared.new_atomic<u64>(0)` escapes scopes
+- `std.sync.Shared<T>` is linear atomic reference counting:
+  - construct / share: `Shared.new(v)`, `x.share()` inside `fork { .. }`, `new_mutex(v)`
+  - read: `with(f)`, `with_mutex(f)`, `try_with_mutex(f)`
+  - release: `release`, `release_mutex`, `release_atomic`, `release_with(move x) { move v => .. }`
+- `std.sync.Channel<T>` is a linear MPMC FIFO (`T: ?Discard + std.Portable`):
+  - create: `Channel.new(cap)` (`0` = unbounded)
+  - `try_send(move item)` -> `.Ok(())` or `.Err(.Full { item } | .Closed { item })`
+  - `try_recv()` -> `.Ok(item)` or `.Err(.Empty | .Closed)`
+  - `send(move item)` blocks and returns a `Result`; `recv()` blocks and fails `ChannelClosed`
+  - `Channel.close(ch)` borrows the handle and wakes waiters
+  - consume: `Channel.release(move ch)`, `close_drain(move ch) { move item => .. }`, `into_vec(move ch)`
+  - sinks: `ch.sink()`, `Sink.share(s)`, `Sink.close(s)`, `Sink.release(move s)` (the last sink closes)
+- Cancellation:
+  - `std.tasks.scope_token() -> CancelToken`
+  - `CancelSource`: `new`, `token`, `share`, `cancel`, `close`
+  - `CancelToken`: `is_cancelled`, `cancel`, `wait`, `wait_timeout`
 
 ## Testing
 
@@ -391,10 +448,21 @@ test "fuzz me" (seed: u64, mut t: std.Tape) {
 - `(seed: u64)` runs seeds 0–7. Attributes: `@tag("slow")`, `@skip("why")`, `@timeout(ms: 500)`, `@target(os: "macos")` (also `linux`, `windows`, `wasm`).
 - `assert` shows both values in tests (for `==`); without `std.test.Asserts`, it traps.
 - `dbg(expr)` returns its value and prints to stderr (with file:line when available on native); it is stripped in `--release` and on Wasm.
-- `std.r#test.TempDir` is linear: `with_prefix("t")?`, `.path()`, `.join(rel)`, `close(move t)`, `close_quiet(move t)`. `provide { std.sys.MemFs }` runs `std.sys.Fs` in memory.
+- `std.r#test.TempDir` is linear; its method table is in Everyday std. `provide { std.sys.MemFs }` runs `std.sys.Fs` in memory.
 - Test layers: `std.sys.Clock.Test`, `Env.Test`, and `Stdio.Capture` provide fresh state per `provide`; steer them through `Clock.TestControl`, `Env.TestControl`, and `Stdio.CaptureControl`.
-- `pkg/verify` property testing: `verify.property(seed: 494, trials: 200) { mut t => prop(t.draw<u64>()) }` (the body returns a `bool`). Model checking: `verify.spec<M, S, A>(model)` with drivers `explore`, `liveness`, `conform`, and `linearizable`; check results with `proof.assert_ok()`.
-- Useful flags: `-k TEXT`, `--exact`, `--tag A`, `--skip-tag A`, `--all-reaching`, `--list`, `--failed`, `--last`, `--seed N`, `--seeds N|START:COUNT`, `--fuzz N|Ns`, `--replay TOKEN`, `--engine vm|native`, `--trace` (a switch; pass TEST or TOKEN positionally), `--guard`, `--asan`/`--tsan`/`--ubsan`, `--timeout SEC`, `--show-output`, `--update`, `--slowest N`.
+- `pkg/verify`:
+  - Properties: `verify.property(seed: 494, trials: 200) { mut t => prop(t.draw<u64>()) }` (the body returns a `bool`).
+  - Models: `verify.spec<M, S, A>(model)` with drivers `explore`, `liveness`, `conform`, and `linearizable`; inspect results with `proof.assert_ok()`.
+
+| Flag group | Flags |
+|---|---|
+| Filter | `-k TEXT`, `--exact`, `--tag A`, `--skip-tag A` |
+| Scope / list | `--all-reaching`, `--list` |
+| Rerun / report | `--failed`, `--last`, `--slowest N` |
+| Seeds / fuzz | `--seed N`; `--seeds N` or `START:COUNT`; `--fuzz N` or `Ns`; `--replay TOKEN` |
+| Engine / trace | `--engine vm` or `native`; `--trace` (a switch; pass TEST or TOKEN positionally) |
+| Checks | `--guard`, `--asan`/`--tsan`/`--ubsan`, `--timeout SEC` |
+| Build / output | `--dev`/`--release`, `--show-output`, `--update` |
 
 ## Packages & manifests
 
@@ -428,33 +496,186 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 ```
 
 - `extern service Name { fn op(p: T) -> R = "c_symbol"; }`
-- `x: [T]` and `mut x: [T]` become `(ptr, size_t)`. `@ptr x: [T]`, `@ptr mut x: [T]`, and `@ptr x: Option<[T]>` pass a flat `T *` (`.None` is `NULL`).
-- Flat `@repr(C)` structs and tagged enums: `s: S` is `const S *`, `mut s: S` is `S *`, and `move s: S` is passed by value.
+
+**C ABI mapping:**
+
+| Declaration | C ABI |
+|---|---|
+| `x: [T]`, `mut x: [T]` | `(ptr, size_t)` |
+| `@ptr x: [T]`, `@ptr mut x: [T]`, `@ptr x: Option<[T]>` | flat `T *` (`.None` = `NULL`) |
+| `s: S` (flat `@repr(C)` struct/enum) | `const S *` |
+| `mut s: S` | `S *` |
+| `move s: S` | by value |
+
 - `std.ffi.CStr` is a NUL-terminated C string: `c"..."` is static; `from_str`/`from_bytes` need an `std.mem.Arena` and reject NUL with `Malformed`.
 - Handles: `@repr(transparent) struct H { priv raw: u64 }`. A C NULL traps, so wrap it in `Option<H>`.
 - `fails { std.os.Errno }` maps negative C return values to errors. `std.ffi.Ptr`/`MutPtr` reads, writes, and arithmetic need `std.Unsafe`.
-- `@export("f")` is non-generic and has no `fails`; use `--emit-header` to declare the C side. `@derive(abi.C)` prints C11 (`c_decl`, `c_header`). `@derive(bind.Pack)` provides `v.pack(mut out)`, `bind.reader(b)?`, and `bind.Pack.unpack(b, mut r)?` (canonical varints; ZigZag for signed).
+- `@export("f")` is non-generic and has no `fails`; use `--emit-header` to declare the C side.
+- `@derive(abi.C)` prints C11 (`c_decl`, `c_header`). `@derive(bind.Pack)` provides:
+  - `v.pack(mut out)`
+  - `bind.reader(b)?`
+  - `bind.Pack.unpack(b, mut r)?` (canonical varints; ZigZag for signed)
 - A C-held buffer is freed after its last use; keep it alive to block end with `defer keep(v)` and `priv fn keep<T>(_v: T) {}`.
 - WebAssembly: `blood build app.main --target wasm32-wasip1 -o app.wasm` (WASI supports `std.sys.Stdio` only). SIMD128 is on by default.
 
 ## Everyday std (condensed)
 
-- **`str` / `std.text`**: `.len()`, `.byte(u64)`, `.is_empty()`, `.starts_with(str)`, `.ends_with(str)`, `.contains(str)`, `.find(str)` / `.find_from(str, u64) -> u64 fails { NotFound }`, `mut .push(str)`, `.trim() -> str` (owned copy), `.trim_view() -> view str`, `.split(str) -> Vec<str>`, `.lines() -> Vec<str>`, `.replace(a, b) -> str`, `.chars()`, `.floor_char_boundary(u64)`. Free functions: `show<T: Show>(T) -> str`, `join(Vec<str>, str) -> str`, `push_u64`/`push_i64(mut s, n)`, `split_views(s, move sep) -> Vec<view str>`, `from_utf8(Vec<u8>)` / `from_utf8_slice([u8]) -> str fails { Malformed }`, `from_utf8_lossy(bytes) -> str`.
-- **`std.bytes.Bytes`** (grows; auto-borrows as `[u8]`): `new()`, `with_capacity(n)`, `zeroed(n)`, mut `push_byte(u8)`, `push_str(str)`, `push_bytes([u8])`, `push_u64(u64)`, `push_i64(i64)`, `push_u{16,24,32,64}_{le,be}`, `resize(n, fill)`, `clear()`, `view_of() -> [u8]`, `slice_mut(a, b)`, `to_str() fails { Malformed }`, `to_str_range(a, b)`, `into_str(move b)` (validates, zero copy; fails `Malformed`), `into_vec(move b)` (zero copy), `Bytes.from_vec(move v)`.
-- **`Vec<T>`**: `[]`, `Vec.new<T>()`, `with_capacity(n)`, `filled(n, x)`, `.len()`, `.push(move x)`, `.pop() -> T fails { NotFound }`, `.contains(x)`, `.get(i) -> T fails { NotFound }` (clones), `.get_view(i) -> Option<view T>`, `.get_cloned(i) -> Option<T>`, `.view_of() -> [T]`, `.view_of_mut() -> [T]`, `.slice(a, b) -> Vec<T>` (allocates), `.slice_mut(a, b) -> [T]`, `.remove(i)?`, `.swap_remove(i)?`, `.sort()`, `.sort_by((T, T) -> Ordering fails E) fails E`, `.retain(f)`, `.clear()`.
-- **`Map<K, V>` / `Set<T>`** (prelude; `K`/`T: Eq + Hash`; insertion order until `.remove`; `.shift_remove` keeps it): `Map.new<K, V>()`, mut `.insert(move k, move v)`, `.remove(k) -> Option<V>`, `.shift_remove(k) -> Option<V>`, `.contains(k)`, `.len()`, `.get(k) -> V fails { NotFound }` (**clones**), `.lookup(k) -> Option<V>` (**clones**), `.get_view(k) -> Option<view V>`, `.get_view_str(str)`, `.keys_view() -> [K]`, `.for_each`. `Set.new()`, mut `.insert(x) -> bool`, `.remove(x)`/`.shift_remove(x) -> bool`, `.contains(x)`, `.items_view() -> [T]`, `.for_each`.
-- **`std.OrderedMap<K, V>`**: like `Map`, but keeps insertion order on `.remove`; use `key_view_at(i)` / `value_view_at(i)`. Use `std.SecureMap<K, V>` for untrusted keys.
-- **`std.num`**: `parse_u64`/`parse_i64(s) -> ... fails { Malformed, std.Overflow }`, `parse_f64(s) -> f64 fails { Malformed }`, `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)`, and conversions `to_u64`/`to_i64`/`to_u8`/`to_f64`.
-- **`Option<T>` / `Result<T, E>`**: `.Some(v)`, `.None`, `.is_some()`, `.is_none()`, `o ?? fallback`; with `move o`: `.unwrap_or(move fallback)`, `.map(f)` (fails like `f`). `Result`: `?` propagates, `.is_ok()`, `.is_err()`; with `move r`: `.ok() -> Option<T>`, `.err() -> Option<E>`.
-- **`std.sys.Fs`** (needs `std.sys.Fs`; in `Host`): all operations below fail `std.sys.IoError` except `close_quiet` (which drops the error); `read_text` also fails `Malformed`. Operations: `read_text(str) -> str`, `read(str) -> Vec<u8>`, `write(str, Vec<u8>)`, `std.sys.write_text(str, str)`, `list(str) -> Vec<std.sys.DirEntry>`, `exists(str) -> bool`, `make_dir_all(str)`, `open(str, std.sys.OpenHow) -> std.os.Fd`, `close_quiet(move fd)`.
-- **`std.sys.Stdio`, `Env`, `Process`** (in `Host`) and **`std.os`** (`Libc` is not in `Host`):
-  - `Stdio`: `eprintln(str)`; `write_out([u8])`, `read_in(mut Bytes) -> u64` (0 = EOF), and `read_all_bytes(cap) -> Bytes` fail `std.sys.IoError`.
-  - `Env`: `var(str) -> Option<str>`, `arg(u64) -> Option<str>`.
-  - `Process`: `run(std.sys.command(str)) -> std.sys.Output fails { std.sys.IoError, std.sys.Nonzero }`; `spawn_io` does not wait.
-  - `std.os`: `args() -> Vec<str> needs { std.sys.Env }` (the program name is excluded, so `args()[0]` is the first user argument); `print`/`eprint(str)` need `std.os.Libc` and fail `std.os.Errno`; `env(str)` needs `std.sys.Env` and fails `NotFound`.
-- **`std.json`**: `encode<T: std.Json>(T) -> str`, `decode<T: std.Json>(str) -> T fails { std.json.Bad }`; `Cursor.new([u8]) -> Cursor`, with `.field(str) -> Cursor` and `.as_u64() -> u64` failing `std.json.Bad`.
-- **`std.path`**: `join(str, str) -> str`, `parent(str) -> str fails { NotFound }`, `normalize(str) -> str`, `relative(base, p) -> str`, `OsPath.from_str(str) -> OsPath`.
-- **`std.r#test.TempDir`**: `with_prefix(str) -> TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }`, `.path()`, `.join(rel)`, `.close(move t)`, `.close_quiet(move t)`. `provide { std.sys.MemFs }` for in-memory `Fs`.
+### `str` and `std.text`
+
+| API | Signature / note |
+|---|---|
+| `.len()`, `.is_empty()` | `-> u64`, `-> bool` |
+| `.byte(i)` | `i: u64 -> u8` |
+| `.starts_with(s)`, `.ends_with(s)`, `.contains(s)` | `-> bool` |
+| `.find(s)`, `.find_from(s, from)` | `-> u64 fails { NotFound }` |
+| `mut .push(s)` | Appends a `str` (no `+` on strings) |
+| `.trim()` | Returns an owned `str` (exception to the `to_*` rule) |
+| `.trim_view()` | Returns `view str` |
+| `.split(s)`, `.lines()` | `-> Vec<str>` |
+| `.replace(a, b)` | `-> str` |
+| `.chars()` | Iterates `u32` code points |
+| `.floor_char_boundary(i)` | `-> u64` |
+| `std.text.show<T: Show>(T)` | `-> str` |
+| `std.text.join(parts, sep)` | `Vec<str>, str -> str` |
+| `std.text.push_u64(mut s, n)`, `std.text.push_i64(mut s, n)` | Append decimal text |
+| `std.text.split_views(s, move sep)` | `-> Vec<view str>` |
+| `std.text.from_utf8(Vec<u8>)`, `std.text.from_utf8_slice([u8])` | `-> str fails { Malformed }` |
+| `std.text.from_utf8_lossy(bytes)` | Invalid bytes become U+FFFD |
+
+### `std.bytes.Bytes`, `Reader`, `Writer`
+
+`Bytes` is the growable byte buffer and auto-borrows as `[u8]`.
+
+| API | Signature / note |
+|---|---|
+| `Bytes.new()`, `Bytes.with_capacity(n)`, `Bytes.zeroed(n)` | Constructors |
+| `.push_byte(u8)`, `.push_str(str)`, `.push_bytes([u8])` | Mut append |
+| `.push_u64(u64)`, `.push_i64(i64)` | Append decimal text |
+| `.push_u{16,24,32,64}_{le,be}` | Append raw bytes |
+| `.resize(n, fill)`, `.clear()`, `.truncate(n)` | Mutate length |
+| `.view_of()`, `.slice_mut(a, b)` | `-> [u8]`; borrow / mutable slice |
+| `.to_str()`, `.to_str_range(a, b)` | Validate UTF-8; fail `Malformed` |
+| `.into_str(move b)` | Validates, reuses storage (zero copy); fails `Malformed` |
+| `.into_vec(move b)`, `Bytes.from_vec(move v)` | Zero copy |
+| `Reader.new(src)` | Zero-allocation `Copy` reader over `[u8]` |
+| `.u8()`, `.u{16,32,64}_{le,be}()`, `.take(n)`, `.skip(n)` | Return `Option`; `take -> Option<[u8]>`, `skip -> Option<()>` |
+| `.pos()`, `.remaining()` | `-> u64` |
+| `Writer.new()`, `Writer.with_capacity(n)` | Constructors |
+| `.push_u8`, `.push_u{16,32,64}_{le,be}`, `.push_bytes`, `.push_hex(x, width, case)` | Append |
+| `.view_of()`, `.into_vec()` | Borrow / consume |
+
+### `Vec<T>`
+
+| API | Signature / note |
+|---|---|
+| `[]`, `Vec.new<T>()`, `with_capacity(n)`, `filled(n, x)` | Constructors |
+| `.len()`, `.is_empty()`, `.contains(x)` | `-> u64`, `-> bool`, `-> bool` |
+| `.push(move x)`, `.pop()` | `pop -> T fails { NotFound }` |
+| `.get(i)` | `-> T fails { NotFound }`; clones |
+| `.get_view(i)`, `.get_cloned(i)` | `Option<view T>`, `Option<T>` |
+| `.view_of()`, `.view_of_mut()` | `-> [T]` borrow |
+| `.slice(a, b)`, `.slice_mut(a, b)` | `slice -> Vec<T>` (allocates); `slice_mut -> [T]` |
+| `.remove(i)?`, `.swap_remove(i)?` | Both `-> T fails { NotFound }`; `swap_remove` moves the last item into place |
+| `.sort()`, `.sort_by(cmp)`, `.retain(f)` | In place; fail when the callback fails |
+| `.clear()`, `.truncate(n)`, `.reserve(spare)` | Mutate; reuse with `.clear()` keeps capacity |
+
+### `Map<K, V>`, `Set<T>`, `OrderedMap`
+
+Prelude types; `K`/`T: Eq + Hash`. `Map` keeps insertion order until `.remove`; `.shift_remove` preserves it.
+
+| Operation | `Map<K, V>` | `Set<T>` |
+|---|---|---|
+| construct | `Map.new<K, V>()` | `Set.new<T>()` |
+| insert | `mut .insert(move k, move v)` | `mut .insert(move x) -> bool` |
+| remove | `mut .remove(K) -> Option<V>` | `mut .remove(x) -> bool` |
+| remove, keep order | `mut .shift_remove(K) -> Option<V>` | `mut .shift_remove(x) -> bool` |
+| contains / len | `.contains(K)`, `.len()` | `.contains(x)`, `.len()` |
+| get (clones) | `.get(K) -> V fails { NotFound }`, `.lookup(K) -> Option<V>` | — |
+| borrow | `.get_view(K) -> Option<view V>`, `.get_view_str(str)` | `.items_view() -> [T]` |
+| keys / iterate | `.keys_view() -> [K]`, `.for_each((K, V) -> () fails E) fails E` | `.for_each` |
+
+- `std.OrderedMap<K, V>`: like `Map`, but keeps order on `.remove`; borrow with `key_view_at(i)` / `value_view_at(i)`.
+- Use `std.SecureMap<K, V>` for untrusted keys.
+
+### `std.num`
+
+| API | Signature / note |
+|---|---|
+| `parse_u64(s)`, `parse_i64(s)` | `-> integer fails { Malformed, std.Overflow }` |
+| `parse_f64(s)` | `-> f64 fails { Malformed }` |
+| `min(a, b)`, `max(a, b)`, `clamp(x, lo, hi)` | `-> T` (`T: Ord`) |
+| `to_u64()`, `to_i64()`, `to_u8()`, `to_f64()` | Scalar conversion methods |
+
+### `Option<T>` and `Result<T, E>`
+
+| Type | API / behavior |
+|---|---|
+| `Option<T>` | `.Some(v)`, `.None`; `.is_some()`, `.is_none()`; `o ?? fallback`; with `move o`: `.unwrap_or(move fallback)`, `.map(f)` (fails like `f`) |
+| `Result<T, E>` | `?` propagates; `.is_ok()`, `.is_err()`; with `move r`: `.ok() -> Option<T>`, `.err() -> Option<E>` |
+
+### `std.sys.Fs`
+
+Needs `std.sys.Fs`; in `Host`. All operations fail `std.sys.IoError` except `close_quiet` (which drops it); `read_text` also fails `Malformed`.
+
+| Operation | Signature / note |
+|---|---|
+| `read_text(path)` | `-> str` |
+| `read(path)` | `-> Vec<u8>` |
+| `write(path, bytes)` | `Vec<u8>` |
+| `std.sys.write_text(path, text)` | Free function |
+| `list(path)` | `-> Vec<std.sys.DirEntry>` |
+| `exists(path)` | `-> bool` |
+| `make_dir_all(path)` | Creates directories |
+| `open(path, std.sys.OpenHow)` | `-> std.os.Fd` |
+| `close_quiet(move fd)` | Drops cleanup error |
+
+### `std.sys.Stdio`, `Env`, `Process` and `std.os`
+
+`Stdio`/`Env`/`Process` are in `Host`; `std.os` needs `std.os.Libc`, which is not in `Host`.
+
+| API | Signature / note |
+|---|---|
+| `Stdio.eprintln(str)` | Writes stderr; drops errors |
+| `Stdio.write_out([u8])` | Fails `std.sys.IoError` |
+| `Stdio.read_in(mut Bytes)` | `-> u64` (0 = EOF); fails `IoError` |
+| `Stdio.read_all_bytes(cap)` | `-> Bytes`; fails `IoError` |
+| `Env.var(str)`, `Env.arg(u64)` | `-> Option<str>` |
+| `Process.run(std.sys.command(str))` | `-> std.sys.Output fails { IoError, std.sys.Nonzero }` |
+| `Process.spawn_io` | Does not wait |
+| `std.os.args()` | `-> Vec<str> needs { Env }`; program name excluded |
+| `std.os.print(str)`, `std.os.eprint(str)` | Need `std.os.Libc`; fail `std.os.Errno` |
+| `std.os.env(str)` | Needs `std.sys.Env`; fails `NotFound` |
+
+### `std.json`
+
+| API | Signature / note |
+|---|---|
+| `encode<T: std.Json>(x)` | `-> str` |
+| `decode<T: std.Json>(s)` | `-> T fails { std.json.Bad }` |
+| `Cursor.new([u8])` | `-> Cursor` |
+| `Cursor.field(str)` | `-> Cursor fails { std.json.Bad }` |
+| `Cursor.as_u64()` | `-> u64 fails { std.json.Bad }` |
+
+### `std.path`
+
+| API | Signature |
+|---|---|
+| `join(dir, name)` | `-> str` |
+| `parent(p)` | `-> str fails { NotFound }` |
+| `normalize(p)` | `-> str` |
+| `relative(base, p)` | `-> str` |
+| `OsPath.from_str(s)` | `-> OsPath` |
+
+### `std.r#test.TempDir`
+
+| API | Signature / note |
+|---|---|
+| `with_prefix(p)` | `-> TempDir needs { Env, Fs } fails { IoError }` |
+| `.path()` | `-> str` |
+| `.join(rel)` | `-> str fails { IoError }` |
+| `.close(move t)` | Removes tree; fails `IoError` |
+| `.close_quiet(move t)` | Removes tree; drops error |
+| `provide { std.sys.MemFs }` | In-memory `std.sys.Fs` |
 
 Full list: `blood guide std` or `blood map --sig 'std.*'`.
 
