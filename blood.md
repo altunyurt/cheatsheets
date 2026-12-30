@@ -1,6 +1,6 @@
 # Blood Cheatsheet
 
-Compact reference for the Blood language. Pre-alpha: there is no backward compatibility before 1.0. Checked against 0.0.25.
+Compact reference for the Blood language. Pre-alpha: there is no backward compatibility before 1.0. Checked against 0.0.27.
 Sources: https://blood-lang.org/ · https://github.com/anomalyco/blood · offline: `blood guide <topic>`
 Code snippets are fragments unless they show a full file or a `test` block.
 
@@ -8,27 +8,33 @@ Code snippets are fragments unless they show a full file or a `test` block.
 
 ```sh
 blood new app && cd app        # scaffold (--lib, --workspace); Clang 16+ is needed to build/run
-blood check [PATH|FILE...]     # typecheck the whole checkout or selected files
-blood test [TARGET...] [-k TEXT] [--exact] [--tag A] [--skip-tag B] [--all-reaching] \
-           [--dev|--release] [--guard|--asan|--tsan|--ubsan] \
+blood check [PATH|SYM...] [--offline]   # typecheck the whole checkout or selected targets
+blood test [TARGET...] [-k TEXT] [--exact] [--tag A] [--skip-tag B] [-x|--fail-fast] [--all-reaching] \
+           [--dev|--release] [--guard[=underflow]|--asan|--tsan|--ubsan] \
            [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] \
-           [--engine vm|native] [--trace] [--list] [--failed|--last] \
-           [--show-output] [--update] [--slowest N] [--timeout SEC]
-blood lint [--fix [--dry-run]] [--dead]   # soundness, style, naming, dead-code lints
+           [--trials N] [--shrink-probes N] [--engine vm|native] [--trace TEST|TOKEN] [--list] [--failed|--last] \
+           [--show-output] [--update] [--slowest N] [--timeout SEC|TEST=SEC] [--offline]
+blood lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]
+                               # soundness, style, dead-code lints; lexicon: true enables naming rules
 blood build [ENTRY] [-o OUT] [--dev|--release] [--opt 0..3|s|z] [--lto off|thin|full] \
-            [--pgo off|generate[=DIR]|use=PATH] [--emit exe|dylib|cdylib|staticlib|ir] \
-            [--emit-header PATH] [--target TRIPLE] [--asan|--tsan|--ubsan]
-blood run [ENTRY|FILE.blood] [-- ARGS...]
+            [--pgo off|generate[=DIR]|use=PATH] [--emit exe|dylib|cdylib|staticlib|ir] [--export-rt] \
+            [--symbols] [--emit-header PATH] [--rt-prefix NAME] [--state-type TYPE] \
+            [--target TRIPLE] [--wasm-stack-size BYTES] [--asan|--tsan|--ubsan] [--offline]
+blood run [ENTRY|FILE.blood] [--dev|--release] [--symbols] [--target TRIPLE] [-- ARGS...]
+blood load [DIR]               # bind/rebuild a checkout's store (blood load .)
 blood guide [topic]            # offline cards: overview language ownership effects bytes
                                #   concurrency testing ui perf ffi style naming traps
                                #   packages std upgrading
 blood show --sig|--docs SYM    # inspect one definition (e.g. std.sys.Fs.read_text); --callers
 blood map --sig 'std.text.*'   # public signatures; --kind fn|type|trait|impl|test
+blood pkg search [QUERY]      # offline first-party catalog
 blood pkg add csv | github:owner/repo@v1.0.0   # then: blood pkg lock
 blood pkg remove NAME | update [NAME] | fetch | why NAME | info NAME
-blood update [--check]         # install the latest compiler
-blood toolchain install X.Y.Z | use X.Y.Z | list
+blood update [--check] [--offline]  # install the latest compiler
+blood toolchain install|use|default X.Y.Z | list
+blood cache prune [--max-gb N] [--dry-run]
 blood rewrite --to X.Y.Z [--from A.B.C] [--apply]  # migrate API/syntax between versions
+blood rewrite --list | --pass NAME [--apply] | RULES.blood
 blood bench / blood profile / blood lsp
 ```
 
@@ -41,11 +47,11 @@ blood bench / blood profile / blood lsp
 - Comments: `//` line comments and `///` doc comments above definitions. `/* … */` is **refused**.
 - Statements: one per line; `;` is optional, even after `namespace`.
 - Numbers: underscores are allowed (`16_777_216`), and untyped literals take suffixes (`0u8`, `5u64`, `1.5f32`).
-- Char literals: single-quoted ASCII, typed by their slot: `'\n'`, `','`, `let c: u8 = ','`. There is no `b'x'`.
-- Strings: `"…"` interpolates `$name` or `${expr}` (the value's type needs `Show`); `$$` writes a literal `$`. `r"…"` and `r#"…"#` are raw with no escapes or interpolation. `"""…"""` block strings strip the closing line's indentation and still interpolate. There is no `+` on strings: use `s.push(t)`.
+- Char literals: single-quoted Unicode scalar values (no surrogates), typed by their integer slot: `'\n'`, `','`, `'\u{e9}'`. Values must fit the slot (`u8`/`i8` reject >127). There is no `b'x'`.
+- Strings: `"…"` interpolates `$name` or `${expr}` (the value's type needs `Show`); `$$` writes a literal `$`. `r"…"` and `r#"…"#` are raw with no escapes or interpolation. `"""…"""` block strings need a newline after the opener, strip the closing line's indent and the newline before it, and still interpolate. There is no `+` on strings: use `s.push(t)`.
 - Byte/C strings: `b"AB\x00"` is a fixed `[u8; 3]` array. `c"…"` is a static C string (`std.ffi.CStr`).
 - Paths and names: use dot paths (`a.b`), never `::`. `@prelude` names resolve without a prefix: `Vec Box Option Result Map Set Ordering NotFound Eq Copy Storable Shared Mutex Atomic`.
-- Reserved words: `region` and `recur` are reserved keywords; write `r#region` to use one as an identifier. `copy` and `as` are retired syntax (and `copy`/`clone` are reserved method names), not reserved identifiers.
+- Reserved words: `region`, `recur`, and `test` are reserved keywords; write `r#region`, `r#recur`, or `r#test` for identifiers and field names. `copy` and `as` are retired syntax (and `copy`/`clone` are reserved method names), not reserved identifiers.
 
 ```blood
 namespace shop.cart
@@ -83,7 +89,7 @@ type Id = u64
 - `pub` exports an item or field. `priv` hides it: a `priv` item is visible in its file and, by bare name, to sibling files of its namespace/package; a `priv fn T.f` is file-only. A `priv` field can be read in its package but written, constructed, or destructured only in its namespace.
 - Bare items are public today. The planned visibility rule makes bare top-level items package-private, so write `priv` on new helpers now.
 - There are no imports. A `namespace a.b` runs until the next `namespace` or the end of the file; refer to other namespaces by full path.
-- A `T.f` whose first parameter is `T` is a method. Constructors are named `T.new`, `T.with_capacity(n)`, and `T.from_*`.
+- A `T.f` whose first parameter is `T` is a method. Constructors are named `T.new`, `T.with_capacity(n)`, `T.from_*`, and `T.open`.
 - Refinement types: `type Percent = u64 where self <= 100`. `Percent(n)` traps on violation; `Percent.check(n)` returns an `Option`.
 
 ## Types & the memory model
@@ -95,7 +101,8 @@ tuples: (A, B)   views: view T   SIMD: simd<T, N>
 ```
 
 - **Zero-RC**: heap storage has one owner, with no hidden reference counts or copy-on-write. On 64-bit hosts, `buf<T>` is 24 bytes `{ptr, len, cap}` (`Vec` wraps one); `str` is 24 bytes and stores up to 23 bytes inline; `Box<T>` is 8 bytes.
-- **Ownership class is declared once per type**: `@derive(Copy)` copies bitwise; `linear struct`/`linear enum` must be consumed exactly once; everything else is affine (move or `.clone()`). Never derive or `impl` `Clone`: `.clone()` is built in and `std.Clone` is structural.
+- Float `*` and `+` are never fused (`a * b + c` rounds twice); call `std.f32.fma` or `std.f64.fma` for one rounding.
+- **Ownership class is declared once per type**: `@derive(Copy)` copies bitwise; `linear struct`/`linear enum` must be consumed exactly once; everything else is affine (move or `.clone()`). Never derive `Clone` or `impl` structural traits (`std.Clone`, `std.Copy`, `Discard`): `.clone()` is built in and structural.
 - **Parameter modes**: parameters are read borrows by default. `mut` makes an exclusive borrow and `move` takes ownership. Repeat the keyword at the call site (`bump(mut n)`); a dot-call receiver supplies `mut` automatically (`v.push(x)`).
 - **Views** (`view str`, `view T`, `[T]`) borrow storage and do not keep it alive. A returned view carries its origins and is checked without lifetime syntax.
 - A value is freed after its **last use**, not at the end of its block. Recursive structs must go through `Vec` or `Box`; recursive enums can recurse directly (their cells are headerless and deep-copy on `.clone()`).
@@ -142,10 +149,10 @@ let x = 300i64.to_u8()         // 44: conversions wrap, never trap
 ## Strings & bytes
 
 - `str` is owned UTF-8 (up to 23 bytes inline, otherwise heap); `view str` borrows. `[u8]` auto-borrows from `str`, `Vec<u8>`, `std.bytes.Bytes`, arrays `[u8; N]`, and `b"…"`.
-- `s[a..b]` slices with optional bounds. On `str`, bounds must land on UTF-8 boundaries (`utf8_boundary` trap). The result may allocate as an owned `str`; write `let t: view str = s[a..b]` to force a borrow. Use `.to_owned()`/`.clone()` to keep an owned copy.
+- `s[a..b]` slices with optional bounds and borrows (a view). On `str`, bounds must land on UTF-8 boundaries (`utf8_boundary` trap). Use `.to_owned()`/`.clone()` to keep an owned `str`.
 - `.trim()` returns an owned copy (an exception to the `to_*` rule); `.trim_view()` borrows. Method and free-function signatures are in the [Everyday std](#everyday-std-condensed) tables.
 - For untrusted input, collect bytes in the growable `std.bytes.Bytes` buffer and call `to_str()?`. Never call `str.push_byte` with a non-ASCII byte (`requires b < 128`).
-- `std.bytes.Reader.new(src)` is a zero-allocation, `Copy` cursor over `[u8]`; `std.bytes.Writer` builds bytes and hands them back with `view_of()`/`into_vec()`. See the Everyday std tables for their APIs.
+- `std.bytes.Reader.new(src)` is a zero-allocation, `Copy` cursor over `[u8]`. Build bytes with `Bytes` or `Vec<u8>` (`Vec.new<u8>()`, `.push(u8)`, `.push_bytes`, `.push_u{16,32,64}_{le,be}`, `.push_hex(x, width, std.enc.Case)`, `.view_of()`, `.resize_u8(n, fill)`); `std.bytes.Writer` is removed.
 - Framing: `put_u32_be(at, x)` writes within the current length; out-of-range writes trap. `b.consume(count)` drops a prefix: O(1) when consuming the whole buffer, otherwise it moves the remaining tail to offset 0.
 
 ## Collections
@@ -153,7 +160,7 @@ let x = 300i64.to_u8()         // 44: conversions wrap, never trap
 ```blood
 // Typical operations inside a function:
 let v: Vec<u64> = []                       // typed by use; Vec.new<T>() is explicit
-let z = Vec.filled(8, 0u64)                // n copies
+let z = Vec.filled(8, 0u64)                // n copies; requires T: Clone
 v.push(1)                                  // stores by move
 v.append_move(move more)                   // steals more's buffer in O(1) when v is empty
 let x = v[i]                               // borrow; traps bounds_check
@@ -177,6 +184,7 @@ for x in mut v { x += 1 }                  // edit in place
 for x in move v { use(x) }                 // drains/consumes the Vec (FIFO)
 ```
 
+- `Vec.filled(n, x)` (and other repeat-fill constructors) require `T: Clone`; for non-`Clone` items use `Vec.from_fn(n, f)` or `with_capacity` + `push`.
 - `Map<K, V>` and `Set<T>` are prelude types (`K`/`T: Eq + Hash`). `Map` keeps insertion order until `.remove`; `.shift_remove` also preserves it.
 
 | Operation | `Map<K, V>` | `Set<T>` |
@@ -222,9 +230,9 @@ fn demo() {
 
 - `..old` takes the remaining fields from `old` (moving fields that are not `Copy`); variant fields may have defaults too. A struct cannot contain itself inline: break cycles with `Vec` or `Box` (an enum may recurse directly).
 - In a call, trailing labels fill one struct parameter: `list("ab", offset: 5)` means `list("ab", .{ offset: 5 })`. A label never names a parameter.
-- `@derive(Copy, Eq, Ord, Hash, Show, Default, std.Draw, bind.Pack, cli.Command, abi.C, abi.Metal, std.SoA)`. Never derive `Clone`. `@derive(Eq, Ord)` compares enum variants by tag (declaration) order. `std.SoA` emits `{T}.SoA` with per-field columns.
-- `@repr(C|transparent|uN|iN)` controls FFI layout; `@align(N)`, `size_of<T>()`, and `align_of<T>()` are available.
-- `Box<T>`: `Box.new(x)`, `.get()` (copies; requires `T: Clone`), `.view()`, `.set(x)`, `.take()`.
+- `@derive(Copy, Eq, Ord, Hash, Show, Default, std.Draw, bind.Pack, cli.Command, abi.C, abi.Metal, std.SoA)`. Never derive `Clone` or `impl` structural traits. `@derive(Eq, Ord)` compares enum variants by tag (declaration) order. `std.SoA` emits `{T}.SoA` with per-field columns.
+- `@repr(C|transparent|uN|iN)` controls FFI layout; `@align(N)`, `std.mem.size_of<T>()`, and `std.mem.align_of<T>()` are available.
+- `Box<T>`: `Box.new(x)`, `.get()` (copies; requires `T: Clone`), `.view()`, `.into_inner()`, `.set(x)`, `.take()`; `new`/`view`/`into_inner` accept `?Discard`.
 - Tuples `(a, b)` use `.0`/`.1` fields and match as `match p { (a, b) => .. }`.
 
 ## Pattern matching
@@ -243,8 +251,9 @@ match move x { .Some(v) => use(v) }     // consumes the payload
 ```
 
 - No range or slice patterns. `..` rest works in braced patterns (`.Note { score, .. }`), not positional ones: name every positional field or skip it with `_` (`Pt(a, _)`).
+- Bare `{ name }` field patterns always bind a local, even when `name` is a `const` or unit variant; write `{ CONST: CONST }` to match one.
 - `is` binds tighter than `??`: write `(a ?? .None) is .Some(_)`.
-- `if x is .Some(v) && cond` binds `v` in `cond` too. Negated `||` patterns that bind a payload are refused.
+- `if x is .Some(v) && cond` binds `v` in `cond` too; `!(x is .Some(v)) || rhs` binds `v` only in `rhs`.
 - On an owned local, `let .Some(v) = x else` consumes `x`; `if x is .Some(v)` borrows it (write `if move x is .Some(v)` to consume).
 
 ## Control flow
@@ -268,7 +277,7 @@ defer std.sys.Fs.close_quiet(move fd)  // runs on every structured exit, LIFO
 errdefer cleanup()                     // only on failure; cannot fail itself
 ```
 
-- Every branch of a stateful loop must end in `continue(..)`, `break`, or `return` (`loop_fallthrough`); a loop with only `continue` is refused (`infinite_loop_without_type`).
+- A stateful loop cannot fall through with unit: step via `continue(..)`, `break`, `return`, or a non-unit tail (`loop_fallthrough`); a loop with only `continue` is refused (`infinite_loop_without_type`).
 - Bare `break` and `return` yield `()`. `return` works inside `for`.
 - `defer` runs LIFO on fallthrough, `return`, `?`, `fail`, `break`, and `continue`, but traps skip it. `errdefer` runs only on failure and cannot fail.
 - A `defer` action cannot jump out with `return`/`break`/`continue` or `Option`/`Result` `?` (`jump_out_of_defer`). A failing call's `?` is allowed: `defer close(move fd)?` propagates a cleanup error on normal exit, and an existing failure wins during unwinding.
@@ -283,7 +292,7 @@ fn contract(n: u64) -> u64 requires n > 0 ensures { r => r > 0 } { n * 2 }
 pub fn main() -> u8 { 0 }                 // exit status; std.os.args()[0] is the first user arg (needs std.sys.Env)
 ```
 
-- `needs { .. }` lists services or bundles the body uses (never a layer, value, or plain function). `fails { .. }` lists error types (structs/enums satisfying `Discard`).
+- `needs { .. }` lists services or composite layers the body uses (never a concrete layer, value, or plain function). `fails { .. }` lists error types (structs/enums satisfying `Discard`).
 - `requires cond` and `ensures { r => cond }` are runtime contracts on free functions: a failed `requires` blames the caller (`requires_violation`), and a failed `ensures` blames the callee (`ensures_violation`); `ensures` is skipped when the body exits with `fail`. Contracts also feed the optimizer.
 - Untyped parameters or `<T>` are generics and are monomorphized. Type arguments infer from arguments and the expected type; write explicit `<Line>` only when nothing else fixes them.
 - UFCS: `x.f(a)` resolves to any companion `f(x, a)` on `x`'s type. Calling trait methods on a generic requires a bound: `fn biggest<T: std.Ord + std.Copy>(move a: T, move b: T) -> T`.
@@ -331,6 +340,7 @@ fn use(x: u64) -> u64 {
 - `?` propagates a failure. On `Result<T, E>` it returns `.Err(e)` early when the function returns a `Result` with the same `E`; in a `fails` function, a `try`, or a test it raises the failure instead. On `Option` it works only in a function that returns `Option`, and returns `.None`. `??` supplies a default for a failure or `.None` (right-associative).
 - `try f()` or `try { .. }` without a `catch` turns one error type into `Result<T, E>`.
 - `try { .. } catch { .. }`: arms are patterns (`E { .. } => v`), `|` joins patterns, and guards must be pure. Cover every possible failure or end with `_ => ?`/`_ => v`. A final arm `e => ..` catches the rest: if that is one error type, `"$e"` prints it; if it is several, `e` can only be re-raised with `fail e`.
+- Postfix `expr catch { .. }` on the same line wraps the whole operand like `try`; bind arguments first to catch only the outer call.
 - `main` may declare `fails { .. }`; an uncaught failure prints `blood failure:` and exits 1, so catch it to print a better message.
 - Tests infer their `fails` row. `catch` guards must be pure and read-only (`invalid_pattern_guard`).
 
@@ -339,7 +349,7 @@ fn use(x: u64) -> u64 {
 ```blood
 pub service Greeter default Greeter.Plain { fn greet(name: str) -> str; }
 pub layer Greeter.Plain: Greeter { fn greet(name: str) -> str { "hi $name" } }
-pub bundle Quiet = { std.sys.Clock.Fixed, Greeter.Plain }
+pub layer Quiet = { std.sys.Clock.Fixed, Greeter.Plain }   // composite layer
 
 test "clock" {
     provide { std.sys.Clock.Fixed } { assert std.sys.Clock.now() == 0 }
@@ -351,7 +361,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 
 - Anything outside the program is a service. Functions name what they use in `needs`; roots (`main`, tests) supply implementations with `provide { L } { .. }`. Helpers must declare `needs` to get authority (`service_wiring`).
 - `provide { S.Live, S.Auth, S.Log }` puts `S.Log` closest to the body. A wrapping layer is `layer S.Wrap: S needs { S } { .. }`; a trailing `..` delegates omitted operations to the outer `S`.
-- `provide { std.sys.Host }` is roots-only and bundles Fs, Clock, Process, Net, Unix, Dns, Poll, Signals, Env, Stdio, Tty, Random, and TlsRoots — but not `std.os.Libc` or `std.tasks.*`. Prefer the narrowest service you need.
+- `provide { std.sys.Host }` is roots-only and bundles Fs, Clock, Process, Net, Unix, Dns, Poll, Signals, Env, Stdio, Tty, Random, and TlsRoots — but not `std.os.Libc` or `std.tasks.*`. Prefer the narrowest service you need. A composite `layer` groups layers under one name.
 - Stateful layers can take `view`/`move` parameters (`mut` is refused), declare `fails { .. }`, bind `let` steps, and register `defer`/`errdefer` cleanup.
 - Common test layers:
   - Clock: `std.sys.Clock.{Fixed, Test}`
@@ -359,7 +369,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
   - Filesystem: `std.sys.MemFs`
   - Random: `std.sys.Random.Fixed`
   - Network + clock + poll tests: `std.sim.NetEnv` (provide after `std.sim.SimTapeStore`, `std.sim.SimClockStore`, and `std.sim.SimNetStore`)
-- An eligible default layer (stateless, parameterless, infallible) is wired automatically when `main` declares `needs { Service }`; tests still use `provide`.
+- An eligible default layer (non-zero-op, stateless, parameterless, infallible, no `let`/`defer` cleanup) is wired automatically when `main` declares `needs { Service }`; tests still use `provide`.
 
 ## Ownership rules (no lifetime syntax)
 
@@ -372,9 +382,10 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 - A borrow ends at the holder's last use. While a view is live, writes to its place are blocked, but sibling fields stay writable.
 - `let r = rows[i]` views the element (no copy); `rows[i].n = ..` writes in place. Copy out of an element instead of moving (`move v[i]` is refused — use `std.Vec.take` or `std.Vec.replace`).
 - `let .Some(v) = x else { .. }` consumes `x`; `if x is .Some(v)` borrows it. Returned views must come from parameters or globals (`from { a, b }` sets the ceiling); locals cannot escape (`view_escapes`). Arena slices live only inside `provide { std.mem.Arena } { .. }`.
-- Keep `let t: view str = s[a..b]` annotations so slicing borrows instead of allocating.
+- Slices borrow; use `.to_owned()`/`.clone()` to keep an owned copy. Mutating a local initialized from a literal or constant makes it owned; reassigning an interpolated string onto a local copied from a borrowed `str` needs `let cur = s.clone()` first.
 - **Clone ladder**: (1) borrow (`view`, `get_view`, `view_of`/`view_of_mut`, `v[i]`) → (2) `move` into a sink → (3) `.to_owned()`/`.to_vec()` to own a view → (4) `.clone()` to duplicate an owner. `as_*` borrows, `to_*` copies, `into_*` consumes, `from_*` constructs.
 - Taking an owning or linear value from a borrowed place needs `.clone()`. A returned read-only slice cannot be written through; use `.view_of_mut()` or `.slice_mut()`.
+- `match move` on a recursive enum deep-clones extracted owning fields (repeated pops can be `O(N^2)`); use `Box<T>` (`.take()`) or a `Vec` index arena.
 - **Linear types** are consumed exactly once. Examples include `std.os.Fd`, `std.os.DirFd`, `Shared<T>`, `std.tasks.Task<T, E>`, channels, and `kv.KvDb`.
   - Release: `defer`/`errdefer`, or `close(move x)`
   - Swap slots: `std.mem.take(mut x)`, `std.mem.replace(mut x, move v)`
@@ -402,8 +413,8 @@ std.tasks.par_map(items, f)    // keeps order; also par_for, par_map_dynamic(ite
 - Task code declares `needs { std.tasks.Tasks }`. At a root (`main` or a test), wire `provide { std.tasks.PoolTasks } { .. }` for OS threads (inline with `width() == 1` on wasm32). `std.tasks.Tasks.Deterministic` runs fibers on `--engine vm` with virtual time (`--replay` tokens).
 - `scope(max_concurrency = N)` requires an integer literal `N`; use `std.tasks.for_n_bounded` for a runtime limit.
 - `all` joins arms into a tuple; a failure cancels and joins siblings, then propagates. `race` returns the first result and cancels/joins the rest; `race_ok` waits for the first success, or returns the first error.
-- `with_timeout(d)` takes a `std.time.Duration` (for example `std.time.millis(ms)`) and fails `std.tasks.Timeout`; cancellation wakes `sleep`, channel operations, waits, and socket waits (not `Semaphore.acquire` or `Latch.wait`).
-- Workers capture only `Shareable` values and reach only shareable state/services (`Mutex`, `Atomic`, channels, most `std.sys` I/O), not `std.os` or C calls.
+- `with_timeout(d)` takes a `std.time.Duration` (for example `std.time.millis(ms)`) and fails `std.tasks.Timeout`; cancellation wakes `sleep`, channel operations, waits, and socket waits (not `Semaphore.acquire`, `Latch.wait`, or `Barrier.wait`).
+- Workers capture only `Shareable` values and reach only shareable state/services (`Mutex`, `Atomic`, channels, most `std.sys` I/O), not `std.os` or raw C calls (thread-safe C must be `shareable extern service`).
 - `std.sync.Mutex<T>` is inline and linear; re-entry or poisoning traps, and a failure unlocks:
   - `Mutex.new(move v)`
   - `m.with { mut v => .. }`
@@ -440,29 +451,29 @@ std.tasks.par_map(items, f)    // keeps order; also par_for, par_map_dynamic(ite
 test "greets" { assert greet("blood") == "hello, blood" }
 test "rt" (seed: u64) { provide { std.sys.MemFs } { assert round_trip()? == "hi" } }
 test "fuzz me" (seed: u64, mut t: std.Tape) {
-    let n = t.pick(100)        // input drawn from the tape; runs only on --engine vm
-    assert double(n) == n + n  // failures print a --replay token; VM shrinks asserts
+    let n = t.pick(100)        // input drawn from the tape; VM default, also native/release
+    assert double(n) == n + n  // failures print a --replay token; VM shrinks failed asserts
 }
 ```
 
 - `(seed: u64)` runs seeds 0–7. Attributes: `@tag("slow")`, `@skip("why")`, `@timeout(ms: 500)`, `@target(os: "macos")` (also `linux`, `windows`, `wasm`).
-- `assert` shows both values in tests (for `==`); without `std.test.Asserts`, it traps.
-- `dbg(expr)` returns its value and prints to stderr (with file:line when available on native); it is stripped in `--release` and on Wasm.
-- `std.r#test.TempDir` is linear; its method table is in Everyday std. `provide { std.sys.MemFs }` runs `std.sys.Fs` in memory.
+- `assert` shows both values in tests (for `==`) or uses `std.test.Asserts` (`needs`/lexical `provide`); otherwise it traps.
+- `dbg(expr)` returns its value and prints to stderr (with file:line when available on native); it is silent in `--release`, on Wasm, with `--emit ir`, and in `blood build` without `--dev`.
+- `std.r#test.TempDir` is linear; its method table is in Everyday std. `provide { std.sys.MemFs }` runs `std.sys.Fs` in memory; owned `std.r#test.MemFs.new()` has `write`, `read_text`, `list`, `remove_tree`.
 - Test layers: `std.sys.Clock.Test`, `Env.Test`, and `Stdio.Capture` provide fresh state per `provide`; steer them through `Clock.TestControl`, `Env.TestControl`, and `Stdio.CaptureControl`.
 - `pkg/verify`:
   - Properties: `verify.property(seed: 494, trials: 200) { mut t => prop(t.draw<u64>()) }` (the body returns a `bool`).
-  - Models: `verify.spec<M, S, A>(model)` with drivers `explore`, `liveness`, `conform`, and `linearizable`; inspect results with `proof.assert_ok()`.
+  - Models: `verify.spec<M, S, A>(model)` with drivers `explore`, `liveness`, `conform`, and `linearizable`; inspect results with `proof.assert_ok()`. `verify.ReachTracker.new()` catches vacuous passes.
 
 | Flag group | Flags |
 |---|---|
-| Filter | `-k TEXT`, `--exact`, `--tag A`, `--skip-tag A` |
+| Filter | `-k TEXT`, `--exact`, `--tag A`, `--skip-tag A`, `-x`/`--fail-fast` |
 | Scope / list | `--all-reaching`, `--list` |
 | Rerun / report | `--failed`, `--last`, `--slowest N` |
-| Seeds / fuzz | `--seed N`; `--seeds N` or `START:COUNT`; `--fuzz N` or `Ns`; `--replay TOKEN` |
-| Engine / trace | `--engine vm` or `native`; `--trace` (a switch; pass TEST or TOKEN positionally) |
-| Checks | `--guard`, `--asan`/`--tsan`/`--ubsan`, `--timeout SEC` |
-| Build / output | `--dev`/`--release`, `--show-output`, `--update` |
+| Seeds / fuzz | `--seed N`; `--seeds N` or `START:COUNT`; `--fuzz N` or `Ns`; `--replay TOKEN` (alone); `--trials N`; `--shrink-probes N` |
+| Engine / trace | `--engine vm` or `native`; `--trace TEST|TOKEN` (a switch; pass TEST or TOKEN positionally) |
+| Checks | `--guard[=underflow]`, `--asan`/`--tsan`/`--ubsan`, `--timeout SEC|TEST=SEC` |
+| Build / output | `--dev`/`--release`, `--show-output`, `--update`, `--offline` |
 
 ## Packages & manifests
 
@@ -475,15 +486,16 @@ Package {
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
-    grants: [Grant { via: ["http", "schedule"], caps: [.Clock] }]
+    grants: [Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }]
 }
 ```
 
 - Only `name` is required. Sources: `.Blood` (fetched at the compiler's release tag), `.Path { path: "../shared" }`, `.Git { url, tag|branch|rev, path? }`. `package.lock` pins contents.
-- `caps` limits host access (`[]` = none; omitted = all): `.Fs .Net .Process .Env .Stdio .Tty .Clock .Random .Db .Scheduler`. Tests use separate `test_caps`. `caps` cannot block access passed by a caller's `needs { std.sys.Env }`.
-- A transitive dependency that needs access requires a `Grant` whose `via` starts at a direct dependency; fetched `grants` are ignored. C code needs `ffi`, `allow_ffi`, or `allow_callbacks`.
+- `caps` limits host access (`[]` = none; omitted = all locally, none when fetched): `.Fs .Net .Process .Env .Stdio .Tty .Clock .Random .Db .Scheduler`. Tests use separate `test_caps`. `caps` cannot block access passed by a caller's `needs { std.sys.Env }`.
+- Root `Grant` entries require `source` (`.Blood` or `.Git { url, path? }`); transitive access needs a `Grant` whose `via` starts at a direct dependency. Direct deps can't have a `Grant`; fetched `grants` are ignored. C code needs `ffi`, `allow_ffi`, or `allow_callbacks`. Search first-party packages with `blood pkg search [QUERY]` and preview with `blood pkg add NAME --dry-run`.
+- Direct references to packages not in `deps`/`test_deps` are rejected (`undeclared_dep`).
 - `Workspace { members: ["app", "pkg/*"] }`; `toolchain: "X.Y.Z"` pins the compiler in `workspace.blood` or a standalone `package.blood` (`blood toolchain use X.Y.Z`).
-- Tests live in sibling `*_tests.blood` files; builds skip them by default. If the manifest declares `batches`, add a `Batch` entry such as `Batch { name: "tests", marks: [.Test, .Leaf], include: [...], exclude: [...] }` to claim them.
+- Tests live in sibling `*_tests.blood` files; builds skip them by default. If the manifest declares `batches`, add a `Batch` entry such as `Batch { name: "tests", marks: [.Test, .Leaf], include: [...], exclude: [...] }` to claim them (`*` crosses subfolders; first match wins).
 - There is no central registry: push to Git, tag a release, and depend on `github:owner/repo@v1.0.0`.
 
 ## FFI
@@ -495,7 +507,7 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 @repr(C) @derive(Copy) pub struct Rect { x: f32, y: f32 }
 ```
 
-- `extern service Name { fn op(p: T) -> R = "c_symbol"; }`
+- `extern service Name { fn op(p: T) -> R = "c_symbol"; }`; write `shareable extern service` to call from workers (thread-safe C only). External FFI deps need `Dep { allow_ffi: true }` or a root `Grant { via, source, allow_ffi: true }`; callbacks go in `allow_callbacks`.
 
 **C ABI mapping:**
 
@@ -505,7 +517,8 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 | `@ptr x: [T]`, `@ptr mut x: [T]`, `@ptr x: Option<[T]>` | flat `T *` (`.None` = `NULL`) |
 | `s: S` (flat `@repr(C)` struct/enum) | `const S *` |
 | `mut s: S` | `S *` |
-| `move s: S` | by value |
+| `move s: S` | by value (`@repr(transparent)` is by value unless `mut`) |
+| `mut x: T` (int, float, `bool`, fieldless `@repr` enum) | `T *` out-param (no `std.Unsafe`); `Option<T>` is refused here |
 
 - `std.ffi.CStr` is a NUL-terminated C string: `c"..."` is static; `from_str`/`from_bytes` need an `std.mem.Arena` and reject NUL with `Malformed`.
 - Handles: `@repr(transparent) struct H { priv raw: u64 }`. A C NULL traps, so wrap it in `Option<H>`.
@@ -515,8 +528,10 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
   - `v.pack(mut out)`
   - `bind.reader(b)?`
   - `bind.Pack.unpack(b, mut r)?` (canonical varints; ZigZag for signed)
+  - `bind.finished(b, r)?`
+- Prebuilt native archives: `Ffi.archives: [Archive { target, url, sha256 }]` (`https://` `.tar.gz`/`.zip`; fetched and verified on demand).
 - A C-held buffer is freed after its last use; keep it alive to block end with `defer keep(v)` and `priv fn keep<T>(_v: T) {}`.
-- WebAssembly: `blood build app.main --target wasm32-wasip1 -o app.wasm` (WASI supports `std.sys.Stdio` only). SIMD128 is on by default.
+- WebAssembly: `blood build app.main --target wasm32-wasip1 -o app.wasm` (WASI supports `std.sys.Stdio` only). SIMD128 is on by default; `--wasm-stack-size BYTES` sets the shadow stack. After a trap the instance is retired — discard and recreate it (don't call `blood_free` unconditionally in `finally`).
 
 ## Everyday std (condensed)
 
@@ -535,14 +550,14 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 | `.replace(a, b)` | `-> str` |
 | `.chars()` | Iterates `u32` code points |
 | `.floor_char_boundary(i)` | `-> u64` |
-| `std.text.show<T: Show>(T)` | `-> str` |
+| `std.text.show<T: Show + ?Discard>(T)` | `-> str` |
 | `std.text.join(parts, sep)` | `Vec<str>, str -> str` |
 | `std.text.push_u64(mut s, n)`, `std.text.push_i64(mut s, n)` | Append decimal text |
 | `std.text.split_views(s, move sep)` | `-> Vec<view str>` |
 | `std.text.from_utf8(Vec<u8>)`, `std.text.from_utf8_slice([u8])` | `-> str fails { Malformed }` |
 | `std.text.from_utf8_lossy(bytes)` | Invalid bytes become U+FFFD |
 
-### `std.bytes.Bytes`, `Reader`, `Writer`
+### `std.bytes.Bytes`, `Reader`, and `Vec<u8>`
 
 `Bytes` is the growable byte buffer and auto-borrows as `[u8]`.
 
@@ -560,15 +575,14 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 | `Reader.new(src)` | Zero-allocation `Copy` reader over `[u8]` |
 | `.u8()`, `.u{16,32,64}_{le,be}()`, `.take(n)`, `.skip(n)` | Return `Option`; `take -> Option<[u8]>`, `skip -> Option<()>` |
 | `.pos()`, `.remaining()` | `-> u64` |
-| `Writer.new()`, `Writer.with_capacity(n)` | Constructors |
-| `.push_u8`, `.push_u{16,32,64}_{le,be}`, `.push_bytes`, `.push_hex(x, width, case)` | Append |
-| `.view_of()`, `.into_vec()` | Borrow / consume |
+| `Vec.new<u8>()`, `Vec.with_capacity<u8>(cap)` | Write bytes directly into `Vec<u8>` |
+| `.push(u8)`, `.push_bytes([u8])`, `.push_u{16,32,64}_{le,be}`, `.put_u{16,32,64}_{le,be}(at, x)`, `.push_hex(x, width, std.enc.Case)` | Append/overwrite bytes (`resize_u8(n, fill)` changes length) |
 
 ### `Vec<T>`
 
 | API | Signature / note |
 |---|---|
-| `[]`, `Vec.new<T>()`, `with_capacity(n)`, `filled(n, x)` | Constructors |
+| `[]`, `Vec.new<T>()`, `with_capacity(n)`, `filled(n, x)` | Constructors; `filled` requires `T: Clone` |
 | `.len()`, `.is_empty()`, `.contains(x)` | `-> u64`, `-> bool`, `-> bool` |
 | `.push(move x)`, `.pop()` | `pop -> T fails { NotFound }` |
 | `.get(i)` | `-> T fails { NotFound }`; clones |
@@ -621,6 +635,7 @@ Needs `std.sys.Fs`; in `Host`. All operations fail `std.sys.IoError` except `clo
 |---|---|
 | `read_text(path)` | `-> str` |
 | `read(path)` | `-> Vec<u8>` |
+| `read_into(path, mut bytes)` | Appends the file into `Bytes` |
 | `write(path, bytes)` | `Vec<u8>` |
 | `std.sys.write_text(path, text)` | Free function |
 | `list(path)` | `-> Vec<std.sys.DirEntry>` |
@@ -670,11 +685,13 @@ Needs `std.sys.Fs`; in `Host`. All operations fail `std.sys.IoError` except `clo
 
 | API | Signature / note |
 |---|---|
-| `with_prefix(p)` | `-> TempDir needs { Env, Fs } fails { IoError }` |
+| `new()`, `with_prefix(p)` | `-> TempDir needs { Env, Fs } fails { IoError }` |
+| `new_in(base, p)` | `-> TempDir needs { Fs } fails { IoError }` |
 | `.path()` | `-> str` |
 | `.join(rel)` | `-> str fails { IoError }` |
-| `.close(move t)` | Removes tree; fails `IoError` |
+| `.close(move t)` | Removes tree (needs `Fs`); fails `IoError` |
 | `.close_quiet(move t)` | Removes tree; drops error |
+| `.keep(move t)` | `-> str`; leaves the tree in place |
 | `provide { std.sys.MemFs }` | In-memory `std.sys.Fs` |
 
 Full list: `blood guide std` or `blood map --sig 'std.*'`.
@@ -702,7 +719,7 @@ Most operators are left-associative; `??` and `=` are right-associative. Compoun
 
 ## Keywords
 
-- Hard keywords: `namespace priv fn struct enum const test requires ensures mut move let if else match loop for continue while return break self Self true false is _`. Reserved legacy keywords: `region` and `recur` (escape with `r#`, e.g. `r#region`).
+- Hard keywords: `namespace priv fn struct enum const test requires ensures mut move let if else match loop for continue while return break self Self true false is _`. Reserved keywords: `region`, `recur`, and `test` (escape with `r#`, e.g. `r#region`, `r#test`).
 - Contextual keywords (also valid as identifiers): `view in where from needs fails catch extern service layer bundle default trait impl type linear defer errdefer shareable pub prop`.
 - Head words (special in head position, usable as ordinary identifiers): expression heads `assert fail try provide scope fork all race race_ok with_timeout quote`; type heads `dyn buf simd String Substring` (there is no `String`/`Substring` type; use `str` or `std.bytes.Bytes`).
 
@@ -713,7 +730,7 @@ Most operators are left-associative; `??` and `=` are right-associative. Compoun
 3. There is no `as`: `x.to_u8()` wraps (`300i64.to_u8() == 44`); floats saturate and NaN becomes 0.
 4. `%` takes the left operand's sign (`-7 % 3 == -1`); `/` truncates toward zero.
 5. `Vec.get`, `Map.get`, and `json.Value.get` clone on a hit — use `get_view` or `v[i]` to borrow.
-6. `let t = s[a..b]` may allocate; write `let t: view str = s[a..b]`. `s.trim()` returns an owned copy.
+6. `s[a..b]` borrows (a view); use `.to_owned()`/`.clone()` to keep an owned `str`. `s.trim()` returns an owned copy.
 7. `move v[i]` is refused; use `std.Vec.take(mut v, i)` or `std.Vec.replace(mut v, i, move x)`.
 8. `let .Some(v) = x else { .. }` consumes `x`; `if x is .Some(v)` borrows it (write `if move x is .Some(v)` to consume).
 9. `/* … */` comments and bare `Some(x)`/`Ok(x)` expressions are refused; write `//` and `.Some(x)`.
@@ -722,5 +739,6 @@ Most operators are left-associative; `??` and `=` are right-associative. Compoun
 12. `"$user.name"` interpolates `user` and then prints the literal `.name`; write `"${user.name}"`.
 13. `Map`, `Set`, and `OrderedMap` are unseeded (HashDoS risk); use `std.SecureMap` for untrusted keys.
 14. Traps skip `defer`/`errdefer`. A `defer` action cannot jump out (`return`/`break`/`continue` or `Option`/`Result` `?`), but `defer close(move fd)?` can propagate a cleanup error on normal exit.
-15. Never derive or `impl` `Clone`: `.clone()` is built in and structural. `region` and `recur` are reserved (`r#region`); `copy` and `as` are retired syntax, and `copy`/`clone` are reserved method names.
+15. Never derive `Clone` or `impl` structural traits (`std.Clone`, `std.Copy`, `Discard`): `.clone()` is built in and structural. `region`, `recur`, and `test` are reserved (`r#region`, `r#test`); `copy` and `as` are retired syntax, and `copy`/`clone` are reserved method names.
 16. Taking an owning or linear value from a borrowed place needs `.clone()`; writing through a returned read-only slice is refused — use `.view_of_mut()`/`.slice_mut()`.
+17. Bare `{ name }` field patterns bind a local even if `name` is a `const` or unit variant; write `{ CONST: CONST }` to match one.
