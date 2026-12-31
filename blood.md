@@ -1,8 +1,8 @@
 # Blood Cheatsheet
 
-Compact reference for the Blood language. Pre-alpha: there is no backward compatibility before 1.0. Checked against 0.0.27.
+Compact reference for the Blood language. Pre-alpha: there is no backward compatibility before 1.0. Checked against 0.0.29.
 Sources: https://blood-lang.org/ · https://github.com/anomalyco/blood · offline: `blood guide <topic>`
-Code snippets are fragments unless they show a full file or a `test` block.
+Each code block stands on its own; blocks marked with a file path show separate files.
 
 ## Tooling
 
@@ -14,8 +14,8 @@ blood test [TARGET...] [-k TEXT] [--exact] [--tag A] [--skip-tag B] [-x|--fail-f
            [--seed N | --seeds N|START:COUNT | --fuzz N|Ns | --replay TOKEN] \
            [--trials N] [--shrink-probes N] [--engine vm|native] [--trace TEST|TOKEN] [--list] [--failed|--last] \
            [--show-output] [--update] [--slowest N] [--timeout SEC|TEST=SEC] [--offline]
-blood lint [--fix [--dry-run]] [--dead [--entry NAME]...] [NAME|FILE...]
-                               # soundness, style, dead-code lints; lexicon: true enables naming rules
+blood lint [--fix [--dry-run]] [--dead [--entry NAME]...] [--offline] [NAME|FILE...]
+                               # soundness, style, dead-code lints; lexicon: true enables naming/style/API-bloat rules
 blood build [ENTRY] [-o OUT] [--dev|--release] [--opt 0..3|s|z] [--lto off|thin|full] \
             [--pgo off|generate[=DIR]|use=PATH] [--emit exe|dylib|cdylib|staticlib|ir] [--export-rt] \
             [--symbols] [--emit-header PATH] [--rt-prefix NAME] [--state-type TYPE] \
@@ -23,13 +23,13 @@ blood build [ENTRY] [-o OUT] [--dev|--release] [--opt 0..3|s|z] [--lto off|thin|
 blood run [ENTRY|FILE.blood] [--dev|--release] [--symbols] [--target TRIPLE] [-- ARGS...]
 blood load [DIR]               # bind/rebuild a checkout's store (blood load .)
 blood guide [topic]            # offline cards: overview language ownership effects bytes
-                               #   concurrency testing ui perf ffi style naming traps
-                               #   packages std upgrading
+                               #   concurrency http resilience telemetry testing ui
+                               #   perf ffi style naming traps packages std upgrading
 blood show --sig|--docs SYM    # inspect one definition (e.g. std.sys.Fs.read_text); --callers
 blood map --sig 'std.text.*'   # public signatures; --kind fn|type|trait|impl|test
-blood pkg search [QUERY]      # offline first-party catalog
+blood pkg search [QUERY] [--sig]   # offline first-party catalog
 blood pkg add csv | github:owner/repo@v1.0.0   # then: blood pkg lock
-blood pkg remove NAME | update [NAME] | fetch | why NAME | info NAME
+blood pkg remove NAME | update [NAME] | fetch | why NAME | info NAME | show NAME | graph
 blood update [--check] [--offline]  # install the latest compiler
 blood toolchain install|use|default X.Y.Z | list
 blood cache prune [--max-gb N] [--dry-run]
@@ -40,6 +40,7 @@ blood bench / blood profile / blood lsp
 
 - Inner loop: `blood test` checks selected tests and what they reach. Finish with `blood check` + `blood lint`.
 - Every project has a store directory (`--db DIR` or `$BLOOD_DB`). It caches verdicts and refreshes them when files change; `--read-only-store` disables writes.
+- `--read-only-store` still fetches pinned `Ffi.archives` into the shared package cache; `--offline`/`--frozen` block downloads.
 - Runtime exits: built binaries exit 101 on a trap and 1 on an uncaught failure; `blood test` exits 2 when no test matches.
 
 ## Lexical basics
@@ -75,6 +76,12 @@ pub fn greeting(name: str, u: User) -> str {
 ## Declarations & visibility
 
 ```blood
+namespace shop.cart
+
+pub struct Line { qty: u64 }
+@sealed
+pub struct Token { pub id: u64 }
+
 pub fn Line.total(l: Line) -> u64 { l.qty * 3 }   // companion: l.total() is a method
 
 pub fn example() -> u64 {
@@ -83,10 +90,12 @@ pub fn example() -> u64 {
 }
 
 const MAX: u64 = 100
-type Id = u64
+type Percent = u64 where self <= 100
 ```
 
 - `pub` exports an item or field. `priv` hides it: a `priv` item is visible in its file and, by bare name, to sibling files of its namespace/package; a `priv fn T.f` is file-only. A `priv` field can be read in its package but written, constructed, or destructured only in its namespace.
+- `@sealed` pins a `trait` (no outside `impl`), non-`extern` `service` (no outside `layer L: S`) or `struct` (no outside literals, `..`, patterns) to its home; `pub` fields stay readable/writable. Rejected on `extern service`, `enum`, and other targets.
+- `pub` on `impl` blocks/methods or `layer` operations is rejected; write bare `impl`. `priv impl` is rejected when its head/bounds are all public, and an `impl` that names a `priv` declaration is hidden across packages.
 - Bare items are public today. The planned visibility rule makes bare top-level items package-private, so write `priv` on new helpers now.
 - There are no imports. A `namespace a.b` runs until the next `namespace` or the end of the file; refer to other namespaces by full path.
 - A `T.f` whose first parameter is `T` is a method. Constructors are named `T.new`, `T.with_capacity(n)`, `T.from_*`, and `T.open`.
@@ -139,11 +148,13 @@ fn demo() {
 - `std.u64.MAX`, `std.i64.MIN`; `std.num.min`, `std.num.max`, and `std.num.clamp(x, lo, hi)`; `std.num.parse_u64(s) fails { Malformed, std.Overflow }`.
 
 ```blood
-let n: u8 = 200
-let wrapped = n + 100          // traps: integer_overflow (checked in every build)
-let ok = n.wrapping_add(100)   // 44
-let r: i64 = -7 % 3            // -1: sign of the left operand
-let x = 300i64.to_u8()         // 44: conversions wrap, never trap
+fn scalar_demo() {
+    let n: u8 = 200
+    let wrapped = n + 100          // traps: integer_overflow (checked in every build)
+    let ok = n.wrapping_add(100)   // 44
+    let r: i64 = -7 % 3            // -1: sign of the left operand
+    let x = 300i64.to_u8()         // 44: conversions wrap, never trap
+}
 ```
 
 ## Strings & bytes
@@ -158,30 +169,32 @@ let x = 300i64.to_u8()         // 44: conversions wrap, never trap
 ## Collections
 
 ```blood
-// Typical operations inside a function:
-let v: Vec<u64> = []                       // typed by use; Vec.new<T>() is explicit
-let z = Vec.filled(8, 0u64)                // n copies; requires T: Clone
-v.push(1)                                  // stores by move
-v.append_move(move more)                   // steals more's buffer in O(1) when v is empty
-let x = v[i]                               // borrow; traps bounds_check
-let x = v.get(i)?                          // clones; fails { NotFound }
-let x = v.get_view(i)                      // Option<view T>: borrows
-let x = v.get_cloned(i)                    // Option<T>: clones
-v.retain { x => x % 2 == 0 }               // filter in place (v.filter clones)
-let s: [u64] = v.view_of()                 // borrow the whole Vec (use view_of_mut for mut)
-v.truncate(n)
-v.clear()
-v.reserve(spare)
-v.sort()
-v.sort_by { a, b => a.n.cmp(b.n) }
-v.remove(i)?                               // removes and returns item; shifts tail
-v.swap_remove(i)?                          // removes item; moves last into its place
-v.slice(0, 2)                              // clones into a new Vec
-v.slice_mut(0, 2)                          // borrows a mut slice
-std.Vec.replace(mut v, i, move x)?         // replaces slot; returns old value
-std.Vec.take(mut v, i)?                    // takes item out; leaves Default
-for x in mut v { x += 1 }                  // edit in place
-for x in move v { use(x) }                 // drains/consumes the Vec (FIFO)
+fn collections_demo(move more: Vec<u64>, i: u64, n: u64, spare: u64) -> () fails { std.NotFound } {
+    let v: Vec<u64> = []                       // typed by use; Vec.new<T>() is explicit
+    let _ = Vec.filled(8, 0u64)                // n copies; requires T: Clone
+    v.append_move(move more)                   // steals more's buffer in O(1) when v is empty
+    v.push(1)                                  // stores by move
+    let _ = v[i]                               // borrow; traps bounds_check
+    let _ = v.get(i)?                          // clones; fails { NotFound }
+    let _ = v.get_view(i)                      // Option<view T>: borrows
+    let _ = v.get_cloned(i)                    // Option<T>: clones
+    v.retain { x => x % 2 == 0 }               // filter in place (v.filter clones)
+    let _: [u64] = v.view_of()                 // borrow the whole Vec (view_of_mut for mut)
+    v.truncate(n)
+    v.reserve(spare)
+    v.sort()
+    v.sort_by { a, b => a.cmp(b) }
+    let _ = v.remove(i)?                       // removes and returns item; shifts tail
+    let _ = v.swap_remove(i)?                  // removes item; moves last into its place
+    let _ = v.slice(0, 2)                      // clones into a new Vec
+    let _ = v.slice_mut(0, 2)                  // borrows a mut slice
+    let replacement: u64 = 10
+    let _ = std.Vec.replace(mut v, i, move replacement)?  // replaces slot; returns old value
+    let _ = std.Vec.take(mut v, i)?            // takes item out; leaves Default
+    v.clear()
+    for x in mut v { x += 1 }                  // edit in place
+    for x in move v { let _ = x }              // drains/consumes the Vec (FIFO)
+}
 ```
 
 - `Vec.filled(n, x)` (and other repeat-fill constructors) require `T: Clone`; for non-`Clone` items use `Vec.from_fn(n, f)` or `with_capacity` + `push`.
@@ -238,16 +251,21 @@ fn demo() {
 ## Pattern matching
 
 ```blood
-if x is .Some(v) { use(v) }             // `is` binds the payload in the true branch
-if k is .A | .B { .. }                  // alternatives
-let .Some(v) = x else { return }        // let-else must diverge (fail/break/continue/return)
-match x {
-    .Some(v) if v > 0 => v,             // guards: pure and read-only only
-    .Some(_) => 0,
-    .None => 0,                         // exhaustive; _ covers the rest
+@derive(Copy) pub enum K { A, B, C }
+
+fn pattern_demo(x: Option<u64>, k: K, o: Option<u64>, a: Option<u64>, b: Option<u64>, move m: Option<u64>) -> u64 {
+    if x is .Some(v) { return v }               // `is` binds the payload in the true branch
+    let alt: u64 = if k is .A | .B { 1 } else { 0 }  // alternatives
+    let .Some(v) = o else { return alt }        // let-else must diverge (fail/break/continue/return)
+    let y = match x {
+        .Some(v) if v > 0 => v,                 // guards: pure and read-only only
+        .Some(_) => 0,
+        .None => 0,                             // exhaustive; _ covers the rest
+    }
+    let z = match (a, b) { (.Some(a), .Some(b)) => a + b, _ => 0 }   // match accepts tuples; is does not
+    let q = match move m { .Some(v) => v, .None => 0 }  // consumes the payload
+    v + y + z + q + alt
 }
-match (a, b) { (.Some(x), .Some(y)) => x + y, _ => 0 }   // match accepts tuples; is does not
-match move x { .Some(v) => use(v) }     // consumes the payload
 ```
 
 - No range or slice patterns. `..` rest works in braced patterns (`.Note { score, .. }`), not positional ones: name every positional field or skip it with `_` (`Pt(a, _)`).
@@ -259,22 +277,30 @@ match move x { .Some(v) => use(v) }     // consumes the payload
 ## Control flow
 
 ```blood
-let k = if c { x } else { 0 }          // if is an expression
-let evens = [x for x in 0..n if x % 2 == 0]  // comprehension -> Vec; binder type optional; no map comprehensions
-for i in 0..n { .. }                   // half-open; 1..=n is inclusive
-for x in xs { .. }                     // borrow
-for x in mut xs { .. }                 // edit in place (body cannot alias xs)
-for x in move xs { .. }                // consume the Vec, FIFO
-for i in 0..n { .. } else { .. }       // for-else: else value when the loop finishes without break
-while cond { .. }
-while step() is .Some(v) { .. }
+fn cleanup() {}
 
-loop (i: u64 = 0, acc: u64 = 0) {      // stateful loop = recursion without stack growth
-    if i > n { break acc }             // break value is the loop's value
-    continue(i + 1, acc + i)           // pass ALL state, in order (loop_arity_mismatch)
+fn control_flow_demo(c: bool, n: u64, xs: [u64], mut ys: Vec<u64>, move zs: Vec<u64>, step: () -> Option<u64>) -> u64 {
+    let k: u64 = if c { 1 } else { 0 }     // if is an expression
+    let _evens: Vec<u64> = [x for x in 0..n if x % 2 == 0]  // comprehension -> Vec; no map comprehensions
+    for i in 0..n { let _ = i }            // half-open; 1..=n is inclusive
+    for x in xs { let _ = x }              // borrow
+    for x in mut ys { x += 1 }             // edit in place (body cannot alias ys)
+    for x in move zs { let _ = x }         // consume the Vec, FIFO
+    for i in 0..n { let _ = i } else { }   // for-else: else value when no break
+    while c { break }
+    while step() is .Some(v) { let _ = v; break }
+
+    loop (i: u64 = 0, acc: u64 = 0) {      // stateful loop = recursion without stack growth
+        if i > n { break acc }             // break value is the loop's value
+        continue(i + 1, acc + i)           // pass ALL state, in order
+    }
 }
-defer std.sys.Fs.close_quiet(move fd)  // runs on every structured exit, LIFO
-errdefer cleanup()                     // only on failure; cannot fail itself
+
+fn cleanup_demo(ok: bool) -> () fails { std.Malformed } {
+    defer cleanup()                        // runs on every structured exit, LIFO
+    errdefer cleanup()                     // only on failure; cannot fail itself
+    if !ok { fail std.Malformed { at: 0 } }
+}
 ```
 
 - A stateful loop cannot fall through with unit: step via `continue(..)`, `break`, `return`, or a non-unit tail (`loop_fallthrough`); a loop with only `continue` is refused (`infinite_loop_without_type`).
@@ -286,8 +312,10 @@ errdefer cleanup()                     // only on failure; cannot fail itself
 ## Functions
 
 ```blood
-fn f(x: T) -> U needs { S } fails { E } { .. }     // return type comes before needs/fails
-fn scaled(a: i64, b: i64 = 0, c: f32 = 1.0) -> f32  // trailing defaults
+service Counter { fn next() -> u64; }
+
+fn f(x: u64) -> u64 needs { Counter } fails { std.Malformed } { x + Counter.next() }
+fn scaled(a: f32, b: f32 = 0.0, c: f32 = 1.0) -> f32 { (a + b) * c }  // trailing defaults
 fn contract(n: u64) -> u64 requires n > 0 ensures { r => r > 0 } { n * 2 }
 pub fn main() -> u8 { 0 }                 // exit status; std.os.args()[0] is the first user arg (needs std.sys.Env)
 ```
@@ -296,18 +324,28 @@ pub fn main() -> u8 { 0 }                 // exit status; std.os.args()[0] is th
 - `requires cond` and `ensures { r => cond }` are runtime contracts on free functions: a failed `requires` blames the caller (`requires_violation`), and a failed `ensures` blames the callee (`ensures_violation`); `ensures` is skipped when the body exits with `fail`. Contracts also feed the optimizer.
 - Untyped parameters or `<T>` are generics and are monomorphized. Type arguments infer from arguments and the expected type; write explicit `<Line>` only when nothing else fixes them.
 - UFCS: `x.f(a)` resolves to any companion `f(x, a)` on `x`'s type. Calling trait methods on a generic requires a bound: `fn biggest<T: std.Ord + std.Copy>(move a: T, move b: T) -> T`.
+- Traits and `impl` blocks are pure: `needs` is rejected. Capability-bearing operations belong on a `service`, with `needs` on each `layer`. Trait methods may declare `fails { E }`, and every `impl` must match that row.
 - Plain `<T>` on `fn`, `impl`, and `trait` requires `Discard`; write `?Discard` to accept linear values. Struct and enum headers have no implicit `Discard`; add `<T: Discard>` to opt in.
 - Multiple results use tuples or `Result<T, E>`; there are no exceptions.
 
 ## Closures & function types
 
 ```blood
-xs.filter { x => x.ok }                   // braces, not |x|
-v.sort_by { a, b => b.n.cmp(a.n) }        // trailing block
-v.sort_by { (a: Row, b: Row) -> Ordering => b.n.cmp(a.n) }
-retry() { refresh() }                     // 0-arg trailing (write retry() {}, not retry {})
-schedule({ => refresh() })                // 0-arg in argument position
-let f: fn(u64) -> u64 = { x => x + 1 }    // stored closures cannot capture, need, or fail
+fn refresh() {}
+fn retry(body: () -> ()) { body() }
+fn schedule(job: () -> ()) { job() }
+
+@derive(Copy) pub struct Row { n: u64 }
+
+fn closure_demo(xs: Vec<Row>, mut v: Vec<Row>) {
+    let _ = xs.filter { x => x.n > 0 }       // braces, not |x|
+    v.sort_by { a, b => b.n.cmp(a.n) }        // trailing block
+    v.sort_by { (a: Row, b: Row) -> Ordering => b.n.cmp(a.n) }
+    retry() { refresh() }                     // 0-arg trailing (write retry() {}, not retry {})
+    schedule({ => refresh() })                // 0-arg in argument position
+    let f: fn(u64) -> u64 = { x => x + 1 }    // stored closures cannot capture, need, or fail
+    let _ = f(1)
+}
 ```
 
 | Type form | Meaning |
@@ -330,7 +368,7 @@ let f: fn(u64) -> u64 = { x => x + 1 }    // stored closures cannot capture, nee
 fn checked(n: u64) -> u64 fails { TooBig } {
     if n > 100 { fail TooBig { n } } else { n }
 }
-fn use(x: u64) -> u64 {
+fn use_checked(x: u64) -> u64 {
     let a = try { checked(x)? } catch { TooBig { .. } => 100 }
     a + (checked(x) ?? 100)
 }
@@ -338,7 +376,7 @@ fn use(x: u64) -> u64 {
 
 - `fail .NotFound`, `fail .Bad { code: 42 }`, and `fail .Bad(42)` infer the error type from the unique matching variant in `fails`.
 - `?` propagates a failure. On `Result<T, E>` it returns `.Err(e)` early when the function returns a `Result` with the same `E`; in a `fails` function, a `try`, or a test it raises the failure instead. On `Option` it works only in a function that returns `Option`, and returns `.None`. `??` supplies a default for a failure or `.None` (right-associative).
-- `try f()` or `try { .. }` without a `catch` turns one error type into `Result<T, E>`.
+- `try f()` or `try { .. }` without a `catch` turns one error type into `Result<T, E>`. With an expected `Option<T>`, it maps one or more concrete errors to `.None` (infallible or forwarded `fails E` calls are rejected).
 - `try { .. } catch { .. }`: arms are patterns (`E { .. } => v`), `|` joins patterns, and guards must be pure. Cover every possible failure or end with `_ => ?`/`_ => v`. A final arm `e => ..` catches the rest: if that is one error type, `"$e"` prints it; if it is several, `e` can only be re-raised with `fail e`.
 - Postfix `expr catch { .. }` on the same line wraps the whole operand like `try`; bind arguments first to catch only the outer call.
 - `main` may declare `fails { .. }`; an uncaught failure prints `blood failure:` and exits 1, so catch it to print a better message.
@@ -351,11 +389,16 @@ pub service Greeter default Greeter.Plain { fn greet(name: str) -> str; }
 pub layer Greeter.Plain: Greeter { fn greet(name: str) -> str { "hi $name" } }
 pub layer Quiet = { std.sys.Clock.Fixed, Greeter.Plain }   // composite layer
 
+@derive(Copy, Show) struct AppError { n: u64 }
+fn limited(n: u64) -> u64 fails { AppError } {
+    if n > 100 { fail AppError { n } } else { n }
+}
+
 test "clock" {
     provide { std.sys.Clock.Fixed } { assert std.sys.Clock.now() == 0 }
 }
 pub fn main() -> u8 needs { std.sys.Stdio } {
-    try { let _ = checked(200)?; 0 } catch { e => { std.sys.Stdio.eprintln("app: $e"); 1 } }
+    try { let _ = limited(200)?; 0 } catch { e => { std.sys.Stdio.eprintln("app: $e"); 1 } }
 }
 ```
 
@@ -369,6 +412,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
   - Filesystem: `std.sys.MemFs`
   - Random: `std.sys.Random.Fixed`
   - Network + clock + poll tests: `std.sim.NetEnv` (provide after `std.sim.SimTapeStore`, `std.sim.SimClockStore`, and `std.sim.SimNetStore`)
+  - Logs: `provide { std.Log.Sim }` captures `std.Log`; inspect `std.sim.Log.{records, events, spans, drain, clear, len}`
 - An eligible default layer (non-zero-op, stateless, parameterless, infallible, no `let`/`defer` cleanup) is wired automatically when `main` declares `needs { Service }`; tests still use `provide`.
 
 ## Ownership rules (no lifetime syntax)
@@ -399,15 +443,26 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 ## Concurrency
 
 ```blood
-scope(max_concurrency = 8) {   // joins on exit; waiting forks may run queued work (N must be a literal)
-    let t = fork { work() }    // -> linear std.tasks.Task<T, E>
-    let r = all { a(), b() }   // failure cancels and joins siblings, then propagates
-    let r = race { a(), b() }  // first result wins; race_ok = first success
-    let r = with_timeout(std.time.millis(ms)) { slow() }  // fails std.tasks.Timeout
-    let r = t.join()           // Result<T, E>; t.join_ok() -> T; t.cancel()
+fn work() -> u64 { 1 }
+fn a() -> u64 { 1 }
+fn b() -> u64 { 2 }
+fn slow() -> u64 { 1 }
+
+fn concurrency_demo(ms: i64, items: [u64]) -> () needs { std.tasks.Tasks } fails { std.tasks.Timeout } {
+    scope(max_concurrency = 8) {   // joins on exit; waiting forks may run queued work (N must be a literal)
+        let t = fork { work() }    // -> linear std.tasks.Task<u64, NoError>
+        let _ = t.join()           // Result<u64, NoError>
+        let u = fork { work() }
+        let _ = u.join_ok()        // u64
+        let v = fork { work() }
+        v.cancel()                 // consumes the linear Task
+        let _ = all { a(), b() }   // failure cancels and joins siblings, then propagates
+        let _ = race { a(), b() }  // first result wins; race_ok = first success
+        let _ = with_timeout(std.time.millis(ms)) { slow() }  // fails std.tasks.Timeout
+    }
+    let _ = std.tasks.par_map(items, { x => x + 1 })  // keeps order; also par_for, par_map_dynamic,
+                                                     // and par_for_chunks_mut
 }
-std.tasks.par_map(items, f)    // keeps order; also par_for, par_map_dynamic(items, chunk_len, f),
-                               // and par_for_chunks_mut(items, chunk_len, f)
 ```
 
 - Task code declares `needs { std.tasks.Tasks }`. At a root (`main` or a test), wire `provide { std.tasks.PoolTasks } { .. }` for OS threads (inline with `width() == 1` on wasm32). `std.tasks.Tasks.Deterministic` runs fibers on `--engine vm` with virtual time (`--replay` tokens).
@@ -448,8 +503,19 @@ std.tasks.par_map(items, f)    // keeps order; also par_for, par_map_dynamic(ite
 ## Testing
 
 ```blood
+fn greet(name: str) -> str { "hello, $name" }
+
 test "greets" { assert greet("blood") == "hello, blood" }
+
+fn round_trip() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("x", "hi")?
+    std.sys.Fs.read_text("x")?
+}
+
 test "rt" (seed: u64) { provide { std.sys.MemFs } { assert round_trip()? == "hi" } }
+
+fn double(n: u64) -> u64 { n + n }
+
 test "fuzz me" (seed: u64, mut t: std.Tape) {
     let n = t.pick(100)        // input drawn from the tape; VM default, also native/release
     assert double(n) == n + n  // failures print a --replay token; VM shrinks failed asserts
@@ -478,6 +544,7 @@ test "fuzz me" (seed: u64, mut t: std.Tape) {
 ## Packages & manifests
 
 ```blood
+// package.blood
 Package {
     name: "app"
     entry: "app.main"                       // blood run default
@@ -492,7 +559,7 @@ Package {
 
 - Only `name` is required. Sources: `.Blood` (fetched at the compiler's release tag), `.Path { path: "../shared" }`, `.Git { url, tag|branch|rev, path? }`. `package.lock` pins contents.
 - `caps` limits host access (`[]` = none; omitted = all locally, none when fetched): `.Fs .Net .Process .Env .Stdio .Tty .Clock .Random .Db .Scheduler`. Tests use separate `test_caps`. `caps` cannot block access passed by a caller's `needs { std.sys.Env }`.
-- Root `Grant` entries require `source` (`.Blood` or `.Git { url, path? }`); transitive access needs a `Grant` whose `via` starts at a direct dependency. Direct deps can't have a `Grant`; fetched `grants` are ignored. C code needs `ffi`, `allow_ffi`, or `allow_callbacks`. Search first-party packages with `blood pkg search [QUERY]` and preview with `blood pkg add NAME --dry-run`.
+- Root `Grant` entries require `source` (`.Blood` or `.Git { url, path? }`); transitive access needs a `Grant` whose `via` starts at a direct dependency. Direct deps can't have a `Grant`; fetched `grants` are ignored. Every `via` hop must stay in the target's prod/test scope and own its locked revision; a parent forwarding `allow_ffi` must hold it (the penultimate hop of a matching same-scope root `Grant` is exempt). C code needs `ffi`, `allow_ffi`, or `allow_callbacks`. Search first-party packages with `blood pkg search [QUERY]` and preview with `blood pkg add NAME --dry-run`.
 - Direct references to packages not in `deps`/`test_deps` are rejected (`undeclared_dep`).
 - `Workspace { members: ["app", "pkg/*"] }`; `toolchain: "X.Y.Z"` pins the compiler in `workspace.blood` or a standalone `package.blood` (`blood toolchain use X.Y.Z`).
 - Tests live in sibling `*_tests.blood` files; builds skip them by default. If the manifest declares `batches`, add a `Batch` entry such as `Batch { name: "tests", marks: [.Test, .Leaf], include: [...], exclude: [...] }` to claim them (`*` crosses subfolders; first match wins).
@@ -501,7 +568,17 @@ Package {
 ## FFI
 
 ```blood
-ffi: Ffi { symbols: ["*"] }                 // in the package manifest; extern symbols are exact or trailing-*
+// package.blood
+Package {
+    name: "ffi_demo"
+    ffi: Ffi { symbols: ["*"] }            // exact or trailing-* symbol forms
+}
+```
+
+```blood
+// src/ffi_demo.blood
+namespace ffi_demo
+
 extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
 @export("c_add") pub fn add(a: i32, b: i32) -> i32 { a + b }
 @repr(C) @derive(Copy) pub struct Rect { x: f32, y: f32 }
@@ -529,9 +606,10 @@ extern service SDL { fn delay(ms: u32) = "SDL_Delay"; }
   - `bind.reader(b)?`
   - `bind.Pack.unpack(b, mut r)?` (canonical varints; ZigZag for signed)
   - `bind.finished(b, r)?`
-- Prebuilt native archives: `Ffi.archives: [Archive { target, url, sha256 }]` (`https://` `.tar.gz`/`.zip`; fetched and verified on demand).
+- Prebuilt native archives: `Ffi.archives: [Archive { target, url, sha256 }]` (`https://` `.tar.gz`/`.zip`; fetched and verified on demand). Linux musl targets use canonical triples (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`).
+- `Ffi.links` replaces the legacy `Ffi.{common,macos,linux,windows}` sections with per-target `Link` entries (same fields; optional `target`, omitted = all: OS word, Apple, or canonical triple). Legacy keys still parse; migrate with `blood rewrite --pass ffi-links --apply`.
 - A C-held buffer is freed after its last use; keep it alive to block end with `defer keep(v)` and `priv fn keep<T>(_v: T) {}`.
-- WebAssembly: `blood build app.main --target wasm32-wasip1 -o app.wasm` (WASI supports `std.sys.Stdio` only). SIMD128 is on by default; `--wasm-stack-size BYTES` sets the shadow stack. After a trap the instance is retired — discard and recreate it (don't call `blood_free` unconditionally in `finally`).
+- WebAssembly: `blood build app.main --target wasm32-wasip1 -o app.wasm` (WASI supports `std.sys.Stdio` only). SIMD128 is on by default; `--wasm-stack-size BYTES` sets the shadow stack; `--rt-prefix` is native-only (rejected on Wasm). After a trap the instance is retired — discard and recreate it (don't call `blood_free` unconditionally in `finally`).
 
 ## Everyday std (condensed)
 
